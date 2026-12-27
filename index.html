@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Whack-a-Pixel</title>
+<meta name="claude:search" content="Whack-a-Pixel, a pixel-art arcade game like whack-a-mole. The player moves a hammer with a finger in front of the webcam, or by mouse or touch, and hits red blocks while avoiding green ones for 60 seconds. Has a blue board, combos, three levels and cup and crown prizes.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page may only fetch its own files, so no library can send anything out. -->
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath fill='%23101c26' d='M0 0h8v8H0z'/%3E%3Cpath fill='%23e82834' d='M1 1h6v6H1z'/%3E%3Cpath fill='%23fff8e8' d='M2 2h1v1H2z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&display=swap">
+<style>
+:root { color-scheme: dark; --ink: #101c26; --board: #20386e; --gold: #ffd43a; --white: #fff8e8; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: var(--board); color: var(--white);
+       font: 16px/1.5 system-ui, sans-serif; display: grid; place-content: center;
+       justify-items: center; gap: 14px; padding: 16px; }
+canvas { width: min(calc(100vw - 32px), calc((100vh - 170px) * 16 / 9), 1240px); min-width: min(288px, 100%);
+         aspect-ratio: 16 / 9; image-rendering: pixelated; display: block; touch-action: none;
+         cursor: none; border: 4px solid var(--ink); border-radius: 6px; box-shadow: 0 10px 0 var(--ink); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+            gap: 8px 18px; margin-top: 10px; max-width: 900px; }
+button { font: 700 20px/1 "Pixelify Sans", system-ui, sans-serif; min-height: 48px; padding: 0 22px;
+         color: var(--ink); background: var(--gold); border: 0; border-radius: 4px;
+         box-shadow: 0 4px 0 var(--ink); cursor: pointer; }
+button:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
+button:disabled { opacity: .6; cursor: wait; }
+button:focus-visible { outline: 3px solid var(--white); outline-offset: 3px; }
+p { margin: 0; max-width: 60ch; }
+.small { font-size: 14px; opacity: .85; text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="320" height="180" role="img"
+        aria-label="Whack-a-Pixel game board: hit the red blocks and avoid the green ones"></canvas>
+<div class="controls">
+  <button id="camera" type="button">Play with my hand</button>
+  <p id="message" role="status">Hit red, avoid green. Use your camera, or just your mouse or finger.</p>
+</div>
+<p class="small">The camera picture stays on your device. It is never saved or sent.</p>
+<script type="module" src="game.js"></script>
+</body>
+</html>
