@@ -247,7 +247,9 @@ function saveBest(score) {
 
 class Game {
   state = "title";                     // title -> countdown -> playing -> (prize) -> over
-  tracker = null;                      // null = playing with mouse or touch
+  tracker = null;                      // the camera, once START has been pressed
+  useMouse = false;                    // only a backup, if the camera cannot work
+  problem = "";                        // short reason why the camera did not start
   pointer = null;                      // where the mouse or touch is
   finger = null;
   oldFinger = null;
@@ -303,7 +305,10 @@ class Game {
 
   // Space, or a click on the button
   press() {
-    if (this.state === "title" || this.state === "over") this.start();
+    if (this.state === "title" || this.state === "over") {
+      if (this.useMouse || this.tracker?.ready) this.start();
+      else if (!this.tracker) turnOnCamera();
+    }
     else if (this.state === "prize" && this.prizeTime > 1.5) this.state = "over";
   }
 
@@ -313,7 +318,8 @@ class Game {
 
   readFinger(dt) {
     this.oldFinger = this.finger;
-    if (!this.tracker) { this.finger = this.pointer; return; }
+    if (this.useMouse) { this.finger = this.pointer; return; }
+    if (!this.tracker) { this.finger = null; return; }
     const spot = this.tracker.finger();
     if (!spot) { this.finger = null; return; }
     const target = { x: spot.x * BOARD_WIDTH, y: spot.y * HEIGHT };
@@ -342,6 +348,7 @@ class Game {
   }
 
   updateButton(dt) {
+    if (this.useMouse) return;         // a mouse or touch presses it with a click
     if (!this.onButton(this.finger)) {
       this.hold = 0;
       this.buttonArmed = true;         // after a round, the finger must leave first
@@ -610,8 +617,11 @@ class Game {
   drawPreview(x, y) {
     const width = 64, height = 36, middle = x + width / 2, centered = { center: true };
     fill(LAMP_OFF, x - 1, y - 1, width + 2, height + 2);
-    if (!this.tracker) { drawText("MOUSE", middle, y + 11, WHITE, 1, centered);
-                         drawText("OR TOUCH", middle, y + 20, WHITE, 1, centered); return; }
+    if (!this.tracker) {
+      drawText(this.useMouse ? "MOUSE" : "CAMERA", middle, y + 11, WHITE, 1, centered);
+      drawText(this.useMouse ? "OR TOUCH" : "IS OFF", middle, y + 20, WHITE, 1, centered);
+      return;
+    }
     const { video, crop, rawFinger, fps } = this.tracker;
     if (video.videoWidth) {
       ctx.save();
@@ -645,8 +655,13 @@ class Game {
       drawText(label, x + 21, 90, WHITE, 2, { shadow: true });
     }
     this.drawButton("START");
-    const tip = !this.tracker ? "CLICK OR TAP START"
-      : this.tracker.ready ? "HOLD THE HAMMER ON START" : this.tracker.status;
+    if (this.problem) {
+      drawText(this.problem, MIDDLE, 153, GOLD, 1, POSTER);
+      drawText("PRESS START TO PLAY WITH MOUSE OR TOUCH", MIDDLE, 164, WHITE, 1, POSTER);
+      return;
+    }
+    const tip = !this.tracker ? "PRESS START TO TURN ON YOUR CAMERA"
+      : this.tracker.ready ? "POINT YOUR FINGER AND HOLD IT ON START" : this.tracker.status;
     drawText(tip, MIDDLE, 158, WHITE, 1, POSTER);
   }
 
@@ -683,35 +698,52 @@ globalThis.whack = game;               // so you can look at it in the browser c
 const cameraButton = document.getElementById("camera");
 const message = document.getElementById("message");
 
-cameraButton.addEventListener("click", async () => {
+// Why the camera did not start: [short text for the game screen, help below it]
+const PROBLEMS = {
+  NotAllowedError: ["THE CAMERA IS BLOCKED",
+    "Click the icon at the left of the address bar, set Camera to Allow, then press Try camera again."],
+  NotFoundError: ["NO CAMERA WAS FOUND", "Connect a camera, then press Try camera again."],
+  NotReadableError: ["ANOTHER APP IS USING THE CAMERA",
+    "Close the other app or tab that uses the camera (such as Zoom, Teams, OBS or another copy of this game), then press Try camera again."],
+  NoCamera: ["THIS BROWSER CAN'T USE THE CAMERA",
+    "Open this link in Chrome, Edge or Safari instead of inside another app."],
+  other: ["HAND TRACKING COULD NOT START", "Check your internet connection, then press Try camera again."],
+};
+
+async function turnOnCamera() {
   turnOnSound();
-  if (game.tracker) {                  // camera is on: go back to mouse or touch
-    game.tracker.stop();
-    game.tracker = null;
-    cameraButton.textContent = "Play with my hand";
-    message.textContent = "Camera is off. Move the hammer with your mouse or finger.";
-    return;
-  }
   const tracker = new HandTracker();
-  game.tracker = tracker;
+  Object.assign(game, { tracker, useMouse: false, problem: "", finger: null });
   cameraButton.disabled = true;
   message.textContent = "Allow the camera when your browser asks. The first load is about 20 MB.";
   try {
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error("No camera support"), { name: "NoCamera" });
     await tracker.start();
     cameraButton.textContent = "Turn camera off";
     message.textContent = "Point with your index finger, about an arm's length from the camera.";
   } catch (error) {
     console.error(error);
     tracker.stop();
-    game.tracker = null;
-    message.textContent =
-      error.name === "NotAllowedError" || !navigator.mediaDevices
-        ? "The camera isn't available here. If you just allowed it, press the button again. You can also play with your mouse or by touch."
-        : error.name === "NotFoundError"
-          ? "No camera was found. You can still play with your mouse or by touch."
-          : "The hand tracker could not start. You can still play with your mouse or by touch.";
+    const [short, help] = PROBLEMS[error.name] ?? PROBLEMS.other;
+    Object.assign(game, { tracker: null, useMouse: true, problem: short });
+    cameraButton.textContent = "Try camera again";
+    message.textContent = help;
   }
   cameraButton.disabled = false;
+}
+
+function turnOffCamera() {
+  game.tracker.stop();
+  Object.assign(game, { tracker: null, finger: null, state: "title" });
+  game.resetRound();
+  cameraButton.textContent = "Turn on camera";
+  message.textContent = "The camera is off. Press START to turn it on again.";
+}
+
+cameraButton.addEventListener("click", () => {
+  if (game.tracker) return turnOffCamera();
+  if (game.state !== "title") { game.state = "title"; game.resetRound(); }
+  turnOnCamera();
 });
 
 function pointerSpot(event) {
@@ -724,7 +756,7 @@ canvas.addEventListener("pointerdown", event => {
   turnOnSound();
   game.pointer = pointerSpot(event);
   // On a touch screen each tap is a new place, not a slide from the last one.
-  if (event.pointerType !== "mouse" && !game.tracker) game.finger = null;
+  if (event.pointerType !== "mouse" && game.useMouse) game.finger = null;
   if (game.state === "prize" || game.onButton(game.pointer)) game.press();
 });
 addEventListener("keydown", event => {

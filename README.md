@@ -1,6 +1,6 @@
 # Whack-a-Pixel
 
-A webcam arcade game that runs in the browser. Your finger is the hammer: hit the **red** pixels, avoid the **green** ones. You can also play with a mouse or by touch.
+A webcam arcade game that runs in the browser. Your finger is the hammer: hit the **red** pixels, avoid the **green** ones. If the camera can't be used, it falls back to mouse or touch.
 
 - `index.html` - the page
 - `game.js` - rules, scoring, levels, prizes and drawing
