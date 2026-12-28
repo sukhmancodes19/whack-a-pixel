@@ -44,7 +44,7 @@ async function load(model) {
 
 // On some laptops the graphics chip is slower than the processor. If following is
 // slow, try the processor for a moment and keep whichever is quicker.
-const SLOW = 45;                         // milliseconds for one picture
+const SLOW = 22;                         // milliseconds for one picture
 const WARM_UP = 10, SAMPLE = 20;         // pictures to skip, pictures to measure
 let times = [], graphics = null, graphicsTime = 0;
 

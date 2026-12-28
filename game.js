@@ -338,7 +338,7 @@ class Game {
     if (!spot) { this.finger = null; return; }
     const target = { x: spot.x * BOARD_WIDTH, y: spot.y * HEIGHT };
     if (!this.finger) { this.finger = target; return; }
-    const glide = 1 - Math.exp(-dt * 45);   // glide between camera pictures
+    const glide = 1 - Math.exp(-dt * 60);   // glide between camera pictures
     this.finger = { x: this.finger.x + (target.x - this.finger.x) * glide,
                     y: this.finger.y + (target.y - this.finger.y) * glide };
   }
@@ -352,6 +352,8 @@ class Game {
     this.updateTarget();
     if (punch) this.hit(this.finger);
     this.updateHold(dt);
+    // Lost the hand for a moment? Stop the clock, so nobody loses points for it.
+    this.paused = this.state === "playing" && this.tracker && !this.finger;
     this.shake = Math.max(0, this.shake - dt);
     this.swing = Math.max(0, this.swing - dt);
     this.updateEffects(dt);
@@ -361,7 +363,7 @@ class Game {
       if (this.countdown <= 0) this.state = "playing";
       else if (Math.ceil(this.countdown) !== before) playSound("tick");
     }
-    else if (this.state === "playing") this.updateRound(dt);
+    else if (this.state === "playing" && !this.paused) this.updateRound(dt);
     else if (this.state === "prize") this.updatePrize(dt);
   }
 
@@ -585,8 +587,12 @@ class Game {
       if (this.banner.time > 0) {      // at the very bottom, so it never hides a hole
         fill(this.banner.color, 0, 168, BOARD_WIDTH, 12);
         drawText(this.banner.text, MIDDLE, 169, INK, biggestSize(this.banner.text, 230, 2), { center: true });
-      } else if (!this.finger && this.tracker) {
-        drawText("SHOW YOUR FIST", MIDDLE, 80, WHITE, 2, POSTER);
+      }
+      const advice = this.tracker?.advice();
+      if (advice) {
+        fill(INK, 0, 70, BOARD_WIDTH, this.paused ? 36 : 22);
+        drawText(advice, MIDDLE, 76, GOLD, biggestSize(advice, 230, 2), { center: true });
+        if (this.paused) drawText("TIME IS PAUSED", MIDDLE, 94, WHITE, 1, { center: true });
       }
     }
     if (this.state !== "prize") this.drawHammer();
@@ -690,6 +696,11 @@ class Game {
     const seen = this.tracker.handVisible();
     if (seen) {
       const w = Math.min(width, height * video.videoWidth / video.videoHeight);
+      const { left, top, w: wide, h: high } = this.tracker.reach, edge = x + (width - w) / 2;
+      ctx.strokeStyle = css(GOLD);     // move your fist inside this frame
+      ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(edge + left * w) + 0.5, Math.round(y + top * height) + 0.5,
+                     Math.round(wide * w), Math.round(high * height));
       fill(GOLD, x + (width - w) / 2 + palm.x * w - 1, y + palm.y * height - 1, 4, 4);
     }
     fill(LAMP_OFF, x, y + 38, width, 3);                     // punch meter: full = hit
