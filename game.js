@@ -9,7 +9,9 @@ const BOARD_WIDTH = 248;             // board on the left, score panel on the ri
 const ROUND_SECONDS = 60;
 const HOLD_TO_START = 1.2;           // resting the hammer on START also works
 const STICKY = 8;                    // how far past a hole's edge before the aim moves on
-const HELP = 12;                     // a red this close to your aim still counts
+const HELP = 6;                      // a red this close to your aim still counts
+const TILE_GAP = 3;                  // empty space around each hole, on every side
+const BONUS_EVERY = [8, 12];         // seconds between bonus pixels (shortest, longest)
 const MISS_PENALTY = 3;
 const QUICK_BONUS = { PERFECT: 3, GREAT: 1, OK: 0 };
 const COMBO_FOR_DOUBLE = 10;         // this many reds in a row = points x2
@@ -43,6 +45,7 @@ const ACCURACY_BONUS = [[90, 50], [75, 25]];   // [accuracy in %, points], best 
 const KINDS = {
   red: { points: 5, life: 1.7, color: RED },         // hit these
   green: { points: -15, life: 1.8, color: GREEN },   // do not hit these
+  bonus: { points: 20, life: 1.4, color: GOLD },     // rare and quick; missing it costs nothing
 };
 
 // ------------------------------------------------------------ helpers
@@ -142,6 +145,7 @@ let audio = null;
 const SOUNDS = {                       // [frequency, seconds]
   red: [[660, 0.04], [990, 0.07]],
   green: [[150, 0.10], [90, 0.18]],
+  bonus: [[784, 0.05], [1047, 0.05], [1319, 0.05], [1568, 0.14]],
   tick: [[440, 0.05]],
   start: [[523, 0.07], [659, 0.07], [784, 0.12]],
   prize: [[523, 0.10], [523, 0.06], [523, 0.06], [698, 0.16], [880, 0.16], [1047, 0.40]],
@@ -179,7 +183,7 @@ const cellBox = (column, row) => ({
   bottom: BOARD_TOP + (row + 1) * CELL_HEIGHT,
 });
 
-function drawBlock(color, x, bottom, height = 30, flash = false) {
+function drawBlock(color, x, bottom, height = 30, flash = false, star = false) {
   const left = x - 15, top = bottom - height;
   if (flash) color = WHITE;
   fill(INK, left - 2, top - 2, 34, height + 2);
@@ -189,6 +193,10 @@ function drawBlock(color, x, bottom, height = 30, flash = false) {
   if (height >= 20) {
     fill(WHITE, left + 4, top + 9, 4, 4);
     fill(WHITE, left + 4, top + 15, 4, 2);
+    if (star) {                        // the bonus pixel has a white star
+      const y = top + 18;
+      for (const [dx, dy, w, h] of [[-1, -8, 3, 16], [-8, -1, 17, 3], [-4, -4, 9, 9]]) fill(WHITE, x + dx, y + dy, w, h);
+    }
   }
 }
 
@@ -215,7 +223,9 @@ class Pixel {
     ctx.beginPath();
     ctx.rect(this.box.left, this.box.top - 4, CELL_WIDTH, ground - this.box.top + 4);
     ctx.clip();
-    drawBlock(this.color, this.box.centerX, ground + Math.floor(34 * (1 - this.howFarUp())));
+    const wobble = this.kind === "bonus" ? Math.round(Math.sin(this.age * 25)) : 0;
+    drawBlock(this.color, this.box.centerX + wobble, ground + Math.floor(34 * (1 - this.howFarUp())),
+              30, false, this.kind === "bonus");
     ctx.restore();
   }
 }
@@ -224,7 +234,8 @@ const boardPicture = makeCanvas(WIDTH, HEIGHT, () => {
   fill(BOARD_DARK, 0, 0, WIDTH, HEIGHT);
   for (let column = 0; column < COLUMNS; column++) for (let row = 0; row < ROWS; row++) {
     const { left, top, bottom } = cellBox(column, row);
-    fill((column + row) % 2 ? BOARD : BOARD_LIGHT, left, top, CELL_WIDTH, CELL_HEIGHT);
+    fill((column + row) % 2 ? BOARD : BOARD_LIGHT, left + TILE_GAP, top + TILE_GAP,
+         CELL_WIDTH - 2 * TILE_GAP, CELL_HEIGHT - 2 * TILE_GAP);
     fill(BOARD_DARK, left + 6, bottom - 22, 44, 16);
     fill(HOLE, left + 8, bottom - 20, 40, 12);
     fill(INK, left + 8, bottom - 20, 40, 4);
@@ -274,7 +285,7 @@ class Game {
     Object.assign(this, {
       score: 0, combo: 0, bestCombo: 0, hits: 0, missed: 0, greenHits: 0, bonus: 0,
       prize: -1, banner: { text: "", time: 0, color: WHITE }, prizeTime: 0,
-      timeLeft: ROUND_SECONDS, countdown: 3, nextGroup: 0, pixels: [], lastCell: "",
+      timeLeft: ROUND_SECONDS, countdown: 3, nextGroup: 0, nextBonus: random(5, 8), pixels: [], lastCell: "",
       newRecord: false,
     });
   }
@@ -389,7 +400,7 @@ class Game {
       const outside = ({ left, top, bottom }) => Math.hypot(
         Math.max(left - spot.x, 0, spot.x - left - CELL_WIDTH),
         Math.max(top - spot.y, 0, spot.y - bottom));
-      pixel = this.pixels.filter(p => p.kind === "red" && up(p) && outside(p.box) < HELP)
+      pixel = this.pixels.filter(p => p.kind !== "green" && up(p) && outside(p.box) < HELP)
         .sort((a, b) => outside(a.box) - outside(b.box))[0];
       if (pixel) ({ column, row } = pixel);
     }
@@ -424,6 +435,12 @@ class Game {
       this.nextGroup = rules.gap * random(0.8, 1.2);
     }
 
+    this.nextBonus -= dt;
+    if (this.nextBonus <= 0) {
+      this.popUp("bonus", rules.stay);
+      this.nextBonus = random(...BONUS_EVERY);
+    }
+
     for (const pixel of this.pixels) {
       if (pixel.squash !== null) { pixel.squash -= dt; continue; }
       pixel.age += dt;
@@ -452,14 +469,14 @@ class Game {
       this.hits++;
       this.bestCombo = Math.max(this.bestCombo, this.combo);
       const used = pixel.age / pixel.life;       // 0 = just popped up, 1 = too late
-      word = used < 0.45 ? "PERFECT" : used < 0.7 ? "GREAT" : "OK";
-      points = (points + QUICK_BONUS[word]) * this.multiplier();
+      word = pixel.kind === "bonus" ? "BONUS!" : used < 0.45 ? "PERFECT" : used < 0.7 ? "GREAT" : "OK";
+      points = (points + (QUICK_BONUS[word] ?? 0)) * this.multiplier();
     }
     this.changeScore(points);
     playSound(pixel.kind);
     pixel.squash = 0.14;
     const x = pixel.box.centerX, y = pixel.box.bottom - 22;
-    const color = points < 0 ? GREEN : WHITE;
+    const color = points < 0 ? GREEN : pixel.kind === "bonus" ? GOLD : WHITE;
     this.popups.push({ text: (points > 0 ? "+" : "") + points, x, y: y - 20, time: 0.7, color, size: 2 });
     if (word) this.popups.push({ text: word, x, y: y - 6, time: 0.7, color, size: 1 });
     for (let i = 0; i < 18; i++) {
@@ -484,7 +501,10 @@ class Game {
     for (let c = 0; c < COLUMNS; c++) for (let r = 0; r < ROWS; r++) {
       if (!used.has(c + "," + r)) free.push([c, r]);
     }
-    const [column, row] = pick(free);
+    // Spread them out: use holes with the fewest pixels right next to them.
+    const crowd = ([c, r]) => this.pixels.filter(p => Math.abs(p.column - c) + Math.abs(p.row - r) === 1).length;
+    const least = Math.min(...free.map(crowd));
+    const [column, row] = pick(free.filter(hole => crowd(hole) === least));
     this.lastCell = column + "," + row;
     this.pixels.push(new Pixel(kind, column, row, stay));
   }
@@ -577,7 +597,8 @@ class Game {
   // Light up the hole that a hit would land on.
   drawAim() {
     const { column, row } = this.target;
-    const { left, top } = cellBox(column, row), w = CELL_WIDTH, h = CELL_HEIGHT;
+    const box = cellBox(column, row), left = box.left + TILE_GAP, top = box.top + TILE_GAP;
+    const w = CELL_WIDTH - 2 * TILE_GAP, h = CELL_HEIGHT - 2 * TILE_GAP;
     fill(GOLD, left, top, w, 2);
     fill(GOLD, left, top + h - 2, w, 2);
     fill(GOLD, left, top, 2, h);
@@ -688,8 +709,8 @@ class Game {
   drawTitle() {
     drawText("WHACK-A", MIDDLE, 10, WHITE, 3, POSTER);
     drawText("PIXEL", MIDDLE, 29, GOLD, 7, POSTER);
-    for (const [color, label, x] of [[RED, "HIT +5", 46], [GREEN, "NO! -15", 150]]) {
-      drawBlock(color, x, 108);
+    for (const [color, label, x] of [[RED, "+5", 36], [GREEN, "-15", 102], [GOLD, "+20", 178]]) {
+      drawBlock(color, x, 108, 30, false, color === GOLD);
       drawText(label, x + 21, 90, WHITE, 2, { shadow: true });
     }
     this.drawButton("START");

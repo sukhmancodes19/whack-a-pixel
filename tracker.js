@@ -3,7 +3,7 @@
 // where the palm is (to aim) and whether the hand has just punched (to hit).
 // A punch = the hand comes closer to the camera, so it quickly looks bigger.
 
-const HAND_LOST_AFTER = 0.25;  // seconds without a hand before we say "no hand"
+const HAND_LOST_AFTER = 0.4;   // seconds without a hand before we say "no hand"
 
 // The reach box is the part of the camera picture that covers the whole board.
 // It fits itself to each player (see fitReach), measured in palm lengths, so it

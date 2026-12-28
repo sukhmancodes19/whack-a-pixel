@@ -27,6 +27,11 @@ async function load(model) {
     baseOptions: { modelAssetBuffer: model.slice(), delegate },
     runningMode: "VIDEO",
     numHands,
+    // The follower only sees the area around a hand we already know is there,
+    // so it can be less strict. That keeps hold of blurred or dim hands.
+    minHandDetectionConfidence: numHands === 1 ? 0.35 : 0.5,
+    minHandPresenceConfidence: numHands === 1 ? 0.35 : 0.5,
+    minTrackingConfidence: numHands === 1 ? 0.35 : 0.5,
   });
   chooser = await make("CPU", 2);
   try {
@@ -64,15 +69,32 @@ async function keepTheFaster(time) {
   } else makeFollower = null;            // fast enough: nothing to do
 }
 
+// Dark room: measure the brightness twice a second and brighten the picture to match.
+const tiny = new OffscreenCanvas(16, 9), tinyPen = tiny.getContext("2d", { willReadFrequently: true });
+let boost = 1, lastMeasured = -999;
+function measureLight(picture, time) {
+  if (time - lastMeasured < 500) return;
+  lastMeasured = time;
+  tinyPen.drawImage(picture, 0, 0, 16, 9);
+  const { data } = tinyPen.getImageData(0, 0, 16, 9);
+  let sum = 0;
+  for (let i = 0; i < data.length; i += 4) sum += (data[i] + data[i + 1] + data[i + 2]) / 3;
+  const light = sum / (data.length / 4);                         // 0 = black, 255 = white
+  boost = light < 80 ? Math.min(4, 100 / Math.max(light, 1)) : 1;
+}
+
 // A copy of the picture that shows only the area around the picked hand.
 const paper = new OffscreenCanvas(1, 1), pen = paper.getContext("2d");
-function onlyNear(picture, { left, top, right, bottom }) {
+function onlyNear(picture, near) {
+  const { left, top, right, bottom } = near ?? { left: 0, top: 0, right: 1, bottom: 1 };
   const { width, height } = picture;
   if (paper.width !== width || paper.height !== height) { paper.width = width; paper.height = height; }
   pen.fillStyle = "black";
   pen.fillRect(0, 0, width, height);
   const x = left * width, y = top * height, w = (right - left) * width, h = (bottom - top) * height;
+  pen.filter = boost > 1 ? `brightness(${boost})` : "none";
   pen.drawImage(picture, x, y, w, h, x, y, w, h);
+  pen.filter = "none";
   return paper;
 }
 
@@ -90,8 +112,8 @@ self.onmessage = async ({ data }) => {
   let hands = [];
   const started = performance.now();
   try {
-    const result = near ? follower.detectForVideo(onlyNear(picture, near), time)
-                        : chooser.detectForVideo(picture, time);
+    measureLight(picture, time);
+    const result = (near ? follower : chooser).detectForVideo(onlyNear(picture, near), time);
     hands = result.landmarks.map((points, i) => ({
       points,                                                    // places in the picture, 0 to 1
       side: result.handednesses[i]?.[0]?.categoryName ?? "",     // "Left" or "Right"
