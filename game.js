@@ -756,7 +756,7 @@ class Game {
     if (this.swing > 0) {
       ctx.drawImage(hammerDown, this.swingSpot.x - 8, this.swingSpot.y - 16);
     } else if (this.finger) {
-      const x = Math.round(this.finger.x), y = Math.round(this.finger.y);
+      const x = Math.min(BOARD_WIDTH - 16, Math.round(this.finger.x)), y = Math.round(this.finger.y);
       ctx.drawImage(hammerUp, x - 12, y - 36);
       fill(INK, x - 3, y - 3, 6, 6);   // this dot is your aim
       fill(WHITE, x - 2, y - 2, 4, 4);
@@ -875,9 +875,12 @@ addEventListener("keydown", event => {
   if (!event.repeat) game.press();
 });
 
-let last = performance.now();
+let last = performance.now(), screenFps = 60;
+const speed = document.getElementById("speed");
+setInterval(() => { speed.textContent = game.tracker?.speedReport(screenFps) ?? ""; }, 1000);
 function frame(time) {
   const dt = Math.min(Math.max(0, time - last) / 1000, 0.05);
+  if (time > last) screenFps += (1000 / (time - last) - screenFps) * 0.03;
   last = time;
   if (help.open) drawBump(time / 1000);          // the game waits while you read
   else game.update(dt);

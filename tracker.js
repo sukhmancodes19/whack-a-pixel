@@ -69,6 +69,9 @@ export class HandTracker {
   ready = false;
   fps = 0;                     // pictures handled per second
   delay = 0;                   // milliseconds from picture to answer
+  cameraFps = 0;               // pictures per second that the camera really gives
+  took = 0;                    // milliseconds to find the hand in one picture
+  chip = "";
   push = 0;                    // how far into a punch we are: 0 = not at all, 1 = hit
   palm = null;                 // palm in the camera picture (0 to 1), for the preview
   video = document.createElement("video");
@@ -87,6 +90,7 @@ export class HandTracker {
   #worker = null;
   #busy = false;
   #stream = null;
+  #manualLight = false;
 
   // Must be called from a click, because the browser asks for permission here.
   async start() {
@@ -111,6 +115,7 @@ export class HandTracker {
 
   stop() {
     this.ready = false;
+    this.#automaticLight();
     this.#stream?.getTracks().forEach(track => track.stop());
     this.#worker?.terminate();
     this.#worker = null;
@@ -181,29 +186,61 @@ export class HandTracker {
     this.#checkCamera();
   }
 
-  // Some cameras are slow at the bigger size. If this one is, try a smaller size
-  // and keep it only if it really is faster.
-  async #checkCamera() {
-    const track = this.#stream.getVideoTracks()[0];
-    const measure = async () => {
-      const count = () => this.video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
-      const before = count(), start = now();
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      return (count() - before) / (now() - start);
-    };
-    try {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      const big = await measure();
-      if (!big || big > 22) return;
-      await track.applyConstraints({ width: 640, height: 360, frameRate: { ideal: 30 } });
-      if (await measure() < big * 1.2) {
-        await track.applyConstraints({ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } });
-      }
-    } catch { /* the camera only has one speed */ }
+  // Count camera pictures for a while: how many per second?
+  async #measureCamera(seconds) {
+    const count = () => this.video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0;
+    const before = count(), start = now();
+    await new Promise(resolve => setTimeout(resolve, seconds * 1000));
+    return (count() - before) / (now() - start);
   }
 
-  #useAnswer({ hands, time }) {
+  // In a dim room a camera takes each picture slowly, so it gives only 10 to 15 per
+  // second and everything lags. Ask for short pictures; hand-worker.js brightens them.
+  async #shortPictures() {
+    const track = this.#stream.getVideoTracks()[0];
+    const can = track.getCapabilities?.() ?? {};
+    if (!can.exposureMode?.includes("manual") || !can.exposureTime) return false;
+    const { min, max } = can.exposureTime;                   // in steps of 0.1 milliseconds
+    this.#manualLight = true;
+    await track.applyConstraints({ advanced: [{ exposureMode: "manual", exposureTime: clamp(250, min, max) }] });
+    return true;
+  }
+
+  // Give the camera its normal light setting back, or other apps would look dark.
+  async #automaticLight() {
+    if (!this.#manualLight) return;
+    this.#manualLight = false;
+    try {
+      await this.#stream.getVideoTracks()[0].applyConstraints({ advanced: [{ exposureMode: "continuous" }] });
+    } catch { /* the camera is already off */ }
+  }
+
+  // If the camera is slow, try to speed it up, and undo whatever does not help.
+  async #checkCamera() {
+    addEventListener("pagehide", () => this.#automaticLight());
+    try {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      let fps = this.cameraFps = await this.#measureCamera(1.5);
+      if (fps && fps < 24 && await this.#shortPictures()) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const faster = await this.#measureCamera(1.5);
+        if (faster < fps * 1.2) await this.#automaticLight(); else fps = faster;
+      }
+      if (fps && fps < 24) {
+        const track = this.#stream.getVideoTracks()[0];
+        await track.applyConstraints({ width: 640, height: 360, frameRate: { ideal: 30 } });
+        if (await this.#measureCamera(1.5) < fps * 1.2) {
+          await track.applyConstraints({ width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } });
+        }
+      }
+    } catch (error) { console.warn(error); }
+    while (this.#worker) this.cameraFps = await this.#measureCamera(2);
+  }
+
+  #useAnswer({ hands, time, took, chip }) {
     this.#busy = false;
+    this.took += (took - this.took) * 0.1;
+    this.chip = chip;
     const pictureTime = time / 1000;
     const dt = clamp(pictureTime - this.#pictureTime, 0.001, 0.2);
     if (this.#pictureTime) {
@@ -347,6 +384,18 @@ export class HandTracker {
     const ahead = Math.min(now() - this.#pictureTime + 0.02, MOST_AHEAD);
     const guess = ({ value, speed }) => clamp(value + speed * ahead * Math.min(1, Math.abs(speed) / 0.6), 0, 1);
     return { x: guess(this.#x), y: guess(this.#y) };
+  }
+
+  // Which part is slow, in plain words. For the line under the game.
+  speedReport(screenFps) {
+    if (!this.ready || !this.cameraFps) return "";
+    const numbers = `Camera ${Math.round(this.cameraFps)} pictures/s, hand finder ${Math.round(this.took)} ms `
+      + `(${this.chip}), screen ${Math.round(screenFps)}/s.`;
+    const verdict = this.cameraFps < 22 ? "Slow part: the camera. Turn on a bright light in front of you."
+      : this.took > 45 ? "Slow part: the hand finder. Plug in the charger and close other tabs."
+      : screenFps < 45 ? "Slow part: the screen. Close other tabs and videos."
+      : "Speed is good.";
+    return `${verdict} ${numbers}`;
   }
 
   // A short tip if the hand is badly placed or was lost, or "" if all is well.

@@ -15,7 +15,7 @@
 body { margin: 0; min-height: 100vh; background: var(--board); color: var(--white);
        font: 16px/1.5 system-ui, sans-serif; display: grid; place-content: center;
        justify-items: center; gap: 14px; padding: 16px; }
-canvas { width: min(calc(100vw - 32px), calc((100vh - 170px) * 16 / 9), 1240px); min-width: min(288px, 100%);
+canvas { width: min(calc(100vw - 32px), calc((100vh - 225px) * 16 / 9), 1240px); min-width: min(288px, 100%);
          aspect-ratio: 16 / 9; image-rendering: pixelated; display: block; touch-action: none;
          border: 4px solid var(--ink); border-radius: 6px; box-shadow: 0 10px 0 var(--ink); }
 .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
@@ -55,6 +55,7 @@ li { margin: 5px 0; }
   <button id="open-help" class="plain" type="button">How to play</button>
   <p id="message" role="status">Move your fist to aim and bump it towards the camera to hit.</p>
 </div>
+<p class="small" id="speed" style="max-width:none"></p>
 <p class="small">The camera picture stays on your device. It is never saved or sent.</p>
 <dialog id="help" aria-labelledby="help-title">
   <div class="top">

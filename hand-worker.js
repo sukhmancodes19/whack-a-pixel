@@ -15,7 +15,8 @@ self.fetch = (address, options) => {
 };
 
 let chooser = null, follower = null;
-let makeFollower = null;                 // set while we find out which chip is faster
+let tryGraphics = null;                  // set until we know which chip to use
+let chip = "processor";
 
 async function load(model) {
   const { HandLandmarker } = await import("./lib/vision_bundle.mjs");
@@ -34,39 +35,48 @@ async function load(model) {
     minTrackingConfidence: numHands === 1 ? 0.35 : 0.5,
   });
   chooser = await make("CPU", 2);
-  try {
-    follower = await make("GPU", 1);     // the graphics chip is usually fastest
-    makeFollower = () => make("CPU", 1);
-  } catch {
-    follower = await make("CPU", 1);
-  }
+  // The processor is the calm choice: the graphics chip is also busy drawing the page,
+  // so using it for hands as well can make everything stutter.
+  follower = await make("CPU", 1);
+  tryGraphics = () => make("GPU", 1);
+  // The first few pictures are always slow. Get them over with before the game starts.
+  const blank = new OffscreenCanvas(640, 360);
+  blank.getContext("2d").fillRect(0, 0, 640, 360);
+  for (let i = 1; i <= 3; i++) { chooser.detectForVideo(blank, i); follower.detectForVideo(blank, i); }
 }
 
-// On some laptops the graphics chip is slower than the processor. If following is
-// slow, try the processor for a moment and keep whichever is quicker.
-const SLOW = 22;                         // milliseconds for one picture
-const WARM_UP = 10, SAMPLE = 20;         // pictures to skip, pictures to measure
-let times = [], graphics = null, graphicsTime = 0;
+// Only if the processor is too slow, give the graphics chip a short try and keep it
+// if it is clearly faster. The try stops at once if it is going badly.
+const SLOW = 38;                         // milliseconds for one picture
+let times = [], processor = null, processorTime = 0;
+const middle = list => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 
-async function keepTheFaster(time) {
+async function pickChip(time) {
   times.push(time);
-  if (times.length < WARM_UP + SAMPLE) return;
-  const typical = times.slice(WARM_UP).sort((a, b) => a - b)[SAMPLE / 2];
-  times = [];
-  if (graphics) {                        // the processor has had its turn
-    const slower = typical < graphicsTime ? graphics : follower;
-    if (slower === follower) follower = graphics;
-    slower.close();
-    graphics = makeFollower = null;
-  } else if (typical > SLOW) {
+  if (!processor) {
+    if (times.length < 30) return;
+    processorTime = middle(times);
+    times = [];
+    if (processorTime < SLOW) { tryGraphics = null; return; }
     try {
-      const processor = await makeFollower();
-      graphics = follower;
-      graphicsTime = typical;
-      follower = processor;
+      const graphics = await tryGraphics();
+      processor = follower;
+      follower = graphics;
+      chip = "graphics chip";
       times = [];
-    } catch { makeFollower = null; }
-  } else makeFollower = null;            // fast enough: nothing to do
+    } catch { tryGraphics = null; }
+    return;
+  }
+  if (times.length < 6) return;          // skip its slow first pictures
+  const typical = middle(times.slice(3));
+  const bad = typical > processorTime * 0.8;
+  if (!bad && times.length < 20) return;
+  if (bad) {
+    follower.close();
+    follower = processor;
+    chip = "processor";
+  } else processor.close();
+  processor = tryGraphics = null;
 }
 
 // Dark room: measure the brightness twice a second and brighten the picture to match.
@@ -123,6 +133,6 @@ self.onmessage = async ({ data }) => {
   }
   picture.close();
   const took = performance.now() - started;
-  self.postMessage({ hands, time });
-  if (makeFollower && near && hands.length) await keepTheFaster(took);
+  self.postMessage({ hands, time, took, chip });
+  if (tryGraphics && near && hands.length) await pickChip(took);
 };
