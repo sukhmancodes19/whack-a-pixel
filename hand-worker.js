@@ -70,17 +70,16 @@ self.onmessage = async ({ data }) => {
     return;
   }
   const { picture, time } = data;
-  let points = null, points3d = null;
+  let points = null;
   const started = performance.now();
   try {
     const result = landmarker.detectForVideo(picture, time);
     points = result.landmarks[0] ?? null;            // places in the picture, 0 to 1
-    points3d = result.worldLandmarks[0] ?? null;     // real 3D shape of the hand
   } catch (error) {
     console.warn(error);
   }
   picture.close();
   const took = performance.now() - started;
-  self.postMessage({ points, points3d, time, took });
+  self.postMessage({ points, time });
   if (trySwitch && points) await keepTheFaster(took);
 };

@@ -1,5 +1,5 @@
 // game.js - Whack-a-Pixel: hit the RED pixels, leave the GREEN ones alone.
-// Move your open hand to aim, close your fist to hit.
+// Move your hand to aim, punch towards the camera to hit.
 import { FONT, PICTURES } from "./art.js";
 import { HandTracker } from "./tracker.js";
 
@@ -7,6 +7,9 @@ import { HandTracker } from "./tracker.js";
 const WIDTH = 320, HEIGHT = 180;     // drawn tiny, then enlarged = pixel look
 const BOARD_WIDTH = 248;             // board on the left, score panel on the right
 const ROUND_SECONDS = 60;
+const HOLD_TO_START = 1.2;           // resting the hammer on START also works
+const STICKY = 8;                    // how far past a hole's edge before the aim moves on
+const HELP = 12;                     // a red this close to your aim still counts
 const MISS_PENALTY = 3;
 const QUICK_BONUS = { PERFECT: 3, GREAT: 1, OK: 0 };
 const COMBO_FOR_DOUBLE = 10;         // this many reds in a row = points x2
@@ -249,6 +252,8 @@ class Game {
   shake = 0;
   swing = 0;
   swingSpot = null;
+  target = null;                       // the hole the hammer is aiming at
+  hold = 0;
   bits = [];
   popups = [];
   best = loadBest();
@@ -321,8 +326,11 @@ class Game {
   update(dt) {
     this.clock += dt;
     this.readFinger(dt);
-    const fist = this.tracker?.takeHit();
-    if (fist) this.hit({ x: fist.x * BOARD_WIDTH, y: fist.y * HEIGHT });
+    const punch = this.tracker?.takeHit();
+    if (punch) this.finger = { x: punch.x * BOARD_WIDTH, y: punch.y * HEIGHT };
+    this.updateTarget();
+    if (punch) this.hit(this.finger);
+    this.updateHold(dt);
     this.shake = Math.max(0, this.shake - dt);
     this.swing = Math.max(0, this.swing - dt);
     this.updateEffects(dt);
@@ -336,19 +344,48 @@ class Game {
     else if (this.state === "prize") this.updatePrize(dt);
   }
 
-  // One fist (or click) = one swing at one hole, never more.
+  // The aim sticks to a hole until the hand has clearly left it, so a small
+  // shake near an edge cannot make it jump back and forth.
+  updateTarget() {
+    if (!this.finger) { this.target = null; return; }
+    const { x, y } = this.finger;
+    if (this.target && this.tracker) {
+      const { left, top, bottom } = cellBox(this.target.column, this.target.row);
+      if (x > left - STICKY && x < left + CELL_WIDTH + STICKY &&
+          y > top - STICKY && y < bottom + STICKY) return;
+    }
+    this.target = this.holeAt(this.finger);
+  }
+
+  // An easy way to press START: rest the hammer on it for a moment.
+  updateHold(dt) {
+    const resting = this.tracker?.ready && this.onButton(this.finger)
+      && (this.state === "title" || this.state === "over" && this.clock - this.endedAt > 2);
+    this.hold = resting ? this.hold + dt : 0;
+    if (this.hold > HOLD_TO_START) { this.hold = 0; this.press(); }
+  }
+
+  // One punch (or click) = one swing at one hole, never more.
   hit(spot) {
     if (this.state === "title" || this.state === "over") {
       if (this.onButton(spot)) this.press();
       return;
     }
     if (this.state !== "playing") return;
-    const { column, row } = this.holeAt(spot);
+    let { column, row } = this.tracker ? this.target : this.holeAt(spot);
+    const up = p => p.squash === null && p.howFarUp() > 0.3;
+    let pixel = this.pixels.find(p => p.column === column && p.row === row && up(p));
+    if (!pixel) {                      // empty hole: was a red just next to the aim?
+      const outside = ({ left, top, bottom }) => Math.hypot(
+        Math.max(left - spot.x, 0, spot.x - left - CELL_WIDTH),
+        Math.max(top - spot.y, 0, spot.y - bottom));
+      pixel = this.pixels.filter(p => p.kind === "red" && up(p) && outside(p.box) < HELP)
+        .sort((a, b) => outside(a.box) - outside(b.box))[0];
+      if (pixel) ({ column, row } = pixel);
+    }
     const box = cellBox(column, row);
     this.swing = 0.14;
     this.swingSpot = { x: box.centerX, y: box.bottom - 22 };
-    const pixel = this.pixels.find(p => p.column === column && p.row === row
-                                        && p.squash === null && p.howFarUp() > 0.3);
     if (pixel) this.whack(pixel);
     else playSound("tick");            // an empty hole: nothing won, nothing lost
   }
@@ -457,6 +494,7 @@ class Game {
       this.newRecord = true;
       saveBest(this.score);
     }
+    this.endedAt = this.clock;
     playSound("end");
   }
 
@@ -502,7 +540,7 @@ class Game {
         fill((x + y) / 16 % 2 ? BOARD_LIGHT : BOARD, x, y, 16, 16);
       }
     }
-    if (this.state === "playing" && this.finger) this.drawAim();
+    if (this.state === "playing" && this.target) this.drawAim();
     [...this.pixels].sort((a, b) => a.row - b.row).forEach(pixel => pixel.draw());
     if (onBoard) this.drawPrizeBar();
     if (this.state === "prize") this.drawPrize();
@@ -528,7 +566,7 @@ class Game {
 
   // Light up the hole that a hit would land on.
   drawAim() {
-    const { column, row } = this.holeAt(this.finger);
+    const { column, row } = this.target;
     const { left, top } = cellBox(column, row), w = CELL_WIDTH, h = CELL_HEIGHT;
     fill(GOLD, left, top, w, 2);
     fill(GOLD, left, top + h - 2, w, 2);
@@ -606,7 +644,7 @@ class Game {
       drawText(this.useMouse ? "OR TOUCH" : "IS OFF", middle, y + 20, WHITE, 1, centered);
       return;
     }
-    const { video, palm, fist, fps, delay } = this.tracker;
+    const { video, palm, push, fps, delay } = this.tracker;
     if (video.videoWidth) {            // the whole picture, so you see all it sees
       const size = Math.min(width / video.videoWidth, height / video.videoHeight);
       const w = video.videoWidth * size, h = video.videoHeight * size;
@@ -621,18 +659,19 @@ class Game {
     const seen = this.tracker.handVisible();
     if (seen) {
       const w = Math.min(width, height * video.videoWidth / video.videoHeight);
-      fill(fist ? CORAL : GOLD, x + (width - w) / 2 + palm.x * w - 1, y + palm.y * height - 1, 4, 4);
+      fill(GOLD, x + (width - w) / 2 + palm.x * w - 1, y + palm.y * height - 1, 4, 4);
     }
-    drawText(!seen ? "NO HAND" : fist ? "FIST" : "OPEN HAND", middle, y + 42,
-             !seen ? CORAL : fist ? GOLD : WHITE, 1, centered);
-    drawText(`${Math.round(fps)} FPS ${Math.round(delay)} MS`, middle, y + 51, LABEL, 1, centered);
+    fill(LAMP_OFF, x, y + 38, width, 3);                     // punch meter: full = hit
+    if (seen) fill(this.swing > 0 ? WHITE : CORAL, x, y + 38, this.swing > 0 ? width : width * push, 3);
+    drawText(!seen ? "NO HAND" : "HAND OK", middle, y + 44, seen ? WHITE : CORAL, 1, centered);
+    drawText(`${Math.round(fps)} FPS ${Math.round(delay)} MS`, middle, y + 53, LABEL, 1, centered);
   }
 
   drawButton(label) {
     const left = MIDDLE - 46, top = 118;
     fill(INK, left - 2, top, 96, 30);
     fill(GOLD, left, top, 92, 26);
-    if (this.onButton(this.finger)) fill(WHITE, left, top, 92, 26);
+    fill(WHITE, left, top, 92 * Math.min(1, this.hold / HOLD_TO_START), 26);
     drawText(label, MIDDLE, top + 6, INK, 3, { center: true });
   }
 
@@ -650,7 +689,7 @@ class Game {
       return;
     }
     const tip = !this.tracker ? "PRESS START TO TURN ON YOUR CAMERA"
-      : this.tracker.ready ? "MOVE YOUR HAND TO START, THEN MAKE A FIST" : this.tracker.status;
+      : this.tracker.ready ? "HOLD YOUR HAND ON START, OR PUNCH IT" : this.tracker.status;
     drawText(tip, MIDDLE, 158, WHITE, 1, POSTER);
   }
 
@@ -666,7 +705,7 @@ class Game {
              MIDDLE, 95, WHITE, 1, { center: true });
     if (this.newRecord) drawText("NEW HIGH SCORE!", MIDDLE, 106, WHITE, 1, POSTER);
     this.drawButton("AGAIN");
-    drawText(this.useMouse ? "PRESS AGAIN TO PLAY" : "MAKE A FIST ON AGAIN TO PLAY", MIDDLE, 158,
+    drawText(this.useMouse ? "PRESS AGAIN TO PLAY" : "HOLD YOUR HAND ON AGAIN, OR PUNCH IT", MIDDLE, 158,
              WHITE, 1, POSTER);
   }
 
@@ -711,7 +750,7 @@ async function turnOnCamera() {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error("No camera support"), { name: "NoCamera" });
     await tracker.start();
     cameraButton.textContent = "Turn camera off";
-    message.textContent = "Show your open palm to the camera. Move it to aim, close your fist to hit, then open it again.";
+    message.textContent = "Move your hand to aim. Punch towards the camera to hit, then pull back. The red bar under your picture fills as you punch.";
   } catch (error) {
     console.error(error);
     tracker.stop();
