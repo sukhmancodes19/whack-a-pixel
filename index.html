@@ -44,12 +44,32 @@ ol, ul { margin: 0; padding-left: 22px; }
 li { margin: 5px 0; }
 #play { justify-self: start; box-shadow: none; }
 @media (max-width: 480px) { .show { grid-template-columns: minmax(0, 1fr); } #lesson { max-width: 220px; } }
+.stage { display: flex; align-items: center; justify-content: center; gap: 20px; }
+aside { flex: 0 0 190px; padding: 16px; background: var(--gold); color: var(--ink); border: 4px solid var(--ink);
+        border-radius: 6px; box-shadow: 0 6px 0 var(--ink); }
+aside .block { display: block; width: 44px; height: 44px; margin-bottom: 10px; }
+aside b:first-child { display: block; margin-bottom: 4px; font: 700 24px/1.1 "Pixelify Sans", system-ui, sans-serif; }
+.warn { margin: 8px 0; padding: 8px 10px; color: var(--ink); background: #70e860; border-radius: 4px; }
+.inside .warn strong { color: var(--ink); }
+@media (min-width: 901px) { #screen { width: min(calc(100vw - 250px), calc((100vh - 225px) * 16 / 9), 1240px); } }
+@media (max-width: 900px) {
+  .stage { flex-direction: column; gap: 14px; }
+  aside { flex: none; display: flex; align-items: center; gap: 12px; padding: 8px 14px; max-width: 560px; }
+  aside .block { flex: none; width: 32px; height: 32px; margin: 0; }
+  aside b:first-child { display: inline; font-size: 18px; }
+}
 .small { font-size: 14px; opacity: .85; text-align: center; }
 </style>
 </head>
 <body>
+<div class="stage">
 <canvas id="screen" width="320" height="180" role="img"
         aria-label="Whack-a-Pixel game board: hit the red blocks and avoid the green ones"></canvas>
+<aside>
+  <svg class="block" viewBox="0 0 20 20" aria-hidden="true"><path fill="#101c26" d="M0 0h20v20H0z"/><path fill="#70e860" d="M2 2h16v16H2z"/><path fill="#a4ff94" d="M2 2h16v3H2z"/><path fill="#458f3b" d="M15 5h3v13h-3z"/><path stroke="#e82834" stroke-width="3" d="M4 4l12 12M16 4L4 16"/></svg>
+  <p><b>Go around green!</b> Even passing over it counts: <b>−15 points</b> and your combo is gone.</p>
+</aside>
+</div>
 <div class="controls">
   <button id="camera" type="button">Turn on camera</button>
   <button id="open-help" class="plain" type="button">How to play</button>
@@ -76,7 +96,7 @@ li { margin: 5px 0; }
     </ol>
     <ul>
       <li><strong>Red block:</strong> hit it, +5 points. Quick hits earn up to 3 more.</li>
-      <li><strong>Green block:</strong> don't touch it, −15 points and your combo is gone. Go around it.</li>
+      <li class="warn"><strong>Green block:</strong> don't touch it, −15 points and your combo is gone. <strong>Even passing over it counts</strong>, so go around it.</li>
       <li><strong>Gold star block:</strong> a rare bonus, +20 points. It leaves quickly, and missing it costs nothing.</li>
       <li><strong>Missed a red:</strong> −3 points. <strong>10 reds in a row:</strong> double points.</li>
       <li><strong>Prizes:</strong> Bronze Cup at 200, Silver Cup at 400, Gold Crown at 600. You have 60 seconds.</li>
