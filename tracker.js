@@ -1,7 +1,6 @@
 // tracker.js - the "eyes" of the game.
 // Sends webcam pictures to hand-worker.js, then works out two things:
-// where the palm is (to aim) and whether the hand has just punched (to hit).
-// A punch = the hand comes closer to the camera, so it quickly looks bigger.
+// where the tip of the index finger is, and which place on the board that means.
 
 const HAND_LOST_AFTER = 0.6;   // seconds without a hand before we say "no hand"
 
@@ -14,18 +13,14 @@ const SMALLEST_REACH = 0.25;   // any smaller and camera noise would shake the h
 const STEADY = 1.2;            // how much we follow a hand that is nearly still
 const QUICK = 16;              // how much extra we follow a hand that moves fast
 
-// Punch
-const PUNCH = 0.13;            // the hand must look this much bigger (0.13 = 13%)...
-const PUNCH_TIME = 0.45;       // ...within this many seconds, so slow drifting is no hit
-const SIDEWAYS = 0.4;          // moved sideways more than this many palms: a move, not a punch
 const MOST_AHEAD = 0.045;      // seconds we may guess forward to hide the camera's delay
-const PULL_BACK = 0.06;        // pull back this much to be ready for the next punch
 
 // Locking on to one hand
 const SAME_HAND = 0.28;        // a hand cannot jump further than this between pictures
 const WAIT_FOR_HAND = 0.5;     // seconds to look for a lost hand before taking another
 
 const MODEL_BYTES = 7819105;
+const FINGERTIP = 8;           // MediaPipe numbers the 21 hand points 0 to 20
 const PALM = [0, 5, 9, 13, 17];                              // wrist and the knuckles
 
 const now = () => performance.now() / 1000;
@@ -41,11 +36,11 @@ function palmLength(points, aspect) {
   return Math.max(along, length(5, 17) * 1.2);               // 1 = full picture height
 }
 
-// A folded finger has its tip nearer to the wrist than its middle joint.
-const isFist = points => [[8, 6], [12, 10], [16, 14], [20, 18]].filter(([tip, joint]) => {
+// Pointing: the index finger is stretched and the others are folded.
+function isPointing(points) {
   const far = i => Math.hypot(points[i].x - points[0].x, points[i].y - points[0].y);
-  return far(tip) < far(joint) * 1.05;
-}).length >= 3;
+  return far(8) > far(6) * 1.1 && [[12, 10], [16, 14], [20, 18]].filter(([tip, joint]) => far(tip) < far(joint) * 1.1).length >= 2;
+}
 
 // Hand still -> smooth a lot (no shaking). Hand moving -> smooth little (no lag).
 class SmoothNumber {
@@ -72,21 +67,16 @@ export class HandTracker {
   cameraFps = 0;               // pictures per second that the camera really gives
   took = 0;                    // milliseconds to find the hand in one picture
   chip = "";
-  push = 0;                    // how far into a punch we are: 0 = not at all, 1 = hit
-  palm = null;                 // palm in the camera picture (0 to 1), for the preview
+  tip = null;                  // fingertip in the camera picture (0 to 1), for the preview
   video = document.createElement("video");
   reach = null;                // the reach box: { left, top, w, h }, each from 0 to 1
   #size = 0;                   // palm length, smoothed
-  #history = [];               // the last moments: { time, size, x, y }
   #misses = 0;                 // pictures in a row without the hand we follow
   #locked = null;              // the hand we follow: { x, y, side, time }
-  #noise = 0.01;               // how much the size flickers by itself (dark room = more)
-  #punched = null;             // after a hit: { time, biggest }, until the hand pulls back
   #x = new SmoothNumber();
   #y = new SmoothNumber();
   #lastSeen = -9;
   #pictureTime = 0;
-  #hit = null;                 // a new punch that the game has not used yet
   #worker = null;
   #busy = false;
   #stream = null;
@@ -254,7 +244,7 @@ export class HandTracker {
 
   #following() { return this.#locked && now() - this.#locked.time < WAIT_FOR_HAND; }
 
-  // The part of the picture around the hand we follow, with room to move and punch.
+  // The part of the picture around the hand we follow, with room to move.
   // The worker hides the rest. null = no hand picked yet, look everywhere.
   #nearHand() {
     if (!this.#following()) return null;
@@ -279,8 +269,8 @@ export class HandTracker {
       const limit = Math.min(0.42, SAME_HAND + 0.05 * this.#misses);
       best = seen.filter(hand => cost(hand) < limit).sort((a, b) => cost(a) - cost(b))[0];
     } else {
-      // Choosing a new hand: the closest one to the camera, and fists come first.
-      const score = hand => palmLength(hand.points, 16 / 9) * (isFist(hand.points) ? 2 : 1);
+      // Choosing a new hand: the closest one to the camera, and a pointing one comes first.
+      const score = hand => palmLength(hand.points, 16 / 9) * (isPointing(hand.points) ? 2 : 1);
       best = seen.sort((a, b) => score(b) - score(a))[0];
     }
     if (!best) { this.#misses++; return null; }
@@ -293,12 +283,11 @@ export class HandTracker {
   useHand(points, dt) {
     if (!this.handVisible()) {           // a new hand: forget the old one
       this.#x.reset(); this.#y.reset();
-      this.#size = 0; this.#history = []; this.#punched = null;
+      this.#size = 0;
     }
-    // The middle of the palm is steadier than a fingertip.
-    const x = 1 - average(PALM.map(i => points[i].x));       // 1 - x: like a mirror
-    const y = average(PALM.map(i => points[i].y));
-    this.palm = { x, y };
+    const x = 1 - points[FINGERTIP].x;                       // 1 - x: like a mirror
+    const y = points[FINGERTIP].y;
+    this.tip = { x, y };
     this.#lastSeen = now();
 
     const aspect = (this.video.videoWidth || 16) / (this.video.videoHeight || 9);
@@ -306,46 +295,6 @@ export class HandTracker {
     this.#fitReach(size, aspect, x, y, dt);
     this.#x.update((x - this.reach.left) / this.reach.w, dt);
     this.#y.update((y - this.reach.top) / this.reach.h, dt);
-    this.#watchForPunch(size, aspect, x, y, dt);
-  }
-
-  // A punch: much bigger than in the last half second, without moving far sideways.
-  // The hammer is never frozen; only the hit itself uses the aim from before the punch,
-  // because punching also pushes the hand a little to the side.
-  #watchForPunch(size, aspect, palmX, palmY, dt) {
-    const time = now(), history = this.#history, last = history.at(-1);
-    if (last && !this.#punched && this.push < 0.4) {
-      this.#noise += (Math.abs(size / last.size - 1) - this.#noise) * Math.min(1, dt);
-    }
-    const punch = clamp(6 * this.#noise, PUNCH, 0.24);       // noisy picture: ask for more
-    size = last ? last.size + (size - last.size) * (1 - Math.exp(-35 * dt)) : size;
-    history.push({ time, size, x: this.#x.value, y: this.#y.value, palmX, palmY });
-    while (time - history[0].time > PUNCH_TIME) history.shift();
-    const smallest = Math.min(...history.map(h => h.size));
-    const before = history.findLast(h => h.size < smallest * 1.02);
-    const growth = size / smallest - 1;
-    const growing = last && size > last.size;
-
-    if (this.#punched) {                 // one punch = one hit: wait for the pull back
-      this.#punched.biggest = Math.max(this.#punched.biggest, size);
-      const waited = time - this.#punched.time;
-      const back = size < this.#punched.biggest * (1 - PULL_BACK);
-      if (waited > 0.15 && (back || waited > 0.5 && growth < PUNCH / 2)) {
-        this.#punched = null;
-        this.#history = [history.at(-1)];
-      }
-      this.push = 0;
-      return;
-    }
-    // A hand coming closer also drifts away from the middle of the picture. Allow for that.
-    const expected = place => 0.5 + (place - 0.5) * (1 + growth);
-    const sideways = Math.hypot((palmX - expected(before.palmX)) * aspect,
-                                palmY - expected(before.palmY)) / size;
-    this.push = sideways > SIDEWAYS ? 0 : Math.min(1, growth / punch);
-    if (this.push === 1 && growing && time - history[0].time > 0.06) {
-      this.#hit = { x: clamp(before.x, 0, 1), y: clamp(before.y, 0, 1) };
-      this.#punched = { time, biggest: size };
-    }
   }
 
   // Fit the reach box to this player, on every picture:
@@ -356,12 +305,12 @@ export class HandTracker {
   #fitReach(size, aspect, x, y, dt) {
     this.#size = this.#size ? this.#size + (size - this.#size) * (1 - Math.exp(-0.7 * dt)) : size;
     const sideX = Math.min(0.3, 0.75 * this.#size / aspect);               // half a hand
-    // Room for a fist, plus some for it growing during a bump.
-    const above = Math.min(0.35, 1.1 * this.#size), below = Math.min(0.25, 0.75 * this.#size);
+    // Above the fingertip there is nothing; below it is the rest of the hand.
+    const above = 0.05, below = Math.min(0.42, 1.5 * this.#size);
     const w = clamp(REACH_WIDE * this.#size / aspect, SMALLEST_REACH, 1 - 2 * sideX);
     const h = clamp(REACH_HIGH * this.#size, SMALLEST_REACH, 1 - above - below);
 
-    const old = this.reach ?? { left: 0.5 - w / 2, top: 0.55 - h / 2, w, h };
+    const old = this.reach ?? { left: 0.5 - w / 2, top: 0.42 - h / 2, w, h };
     // Resize around the hand, so that changing the size never moves the hammer.
     let left = x - clamp((x - old.left) / old.w, 0, 1) * w;
     let top = y - clamp((y - old.top) / old.h, 0, 1) * h;
@@ -376,7 +325,7 @@ export class HandTracker {
     return now() - this.#lastSeen <= patience;
   }
 
-  // Where the hammer points on the board, from 0 to 1, or null if there is no hand.
+  // Where the hammer is on the board, from 0 to 1, or null if there is no hand.
   aim() {
     if (!this.handVisible() || this.#x.value === null) return null;
     // What the camera shows is already a little old, so guess where the hand is now.
@@ -400,21 +349,14 @@ export class HandTracker {
 
   // A short tip if the hand is badly placed or was lost, or "" if all is well.
   advice() {
-    if (!this.palm) return "SHOW YOUR FIST";
-    const { x, y } = this.palm, lost = !this.handVisible() || this.#misses > 5;
+    if (!this.tip) return "SHOW YOUR HAND";
+    const { x, y } = this.tip, lost = !this.handVisible() || this.#misses > 5;
     if (this.#size > 0.36) return "TOO CLOSE - MOVE BACK";
     if (!lost) return "";
-    if (x < 0.25) return "MOVE YOUR FIST RIGHT";
-    if (x > 0.75) return "MOVE YOUR FIST LEFT";
-    if (y > 0.65) return "HOLD YOUR FIST HIGHER";
-    if (y < 0.3) return "HOLD YOUR FIST LOWER";
-    return "SHOW YOUR FIST";
-  }
-
-  // Each punch is handed over once.
-  takeHit() {
-    const hit = this.#hit;
-    this.#hit = null;
-    return hit;
+    if (x < 0.25) return "MOVE YOUR HAND RIGHT";
+    if (x > 0.75) return "MOVE YOUR HAND LEFT";
+    if (y > 0.6) return "HOLD YOUR HAND HIGHER";
+    if (y < 0.15) return "HOLD YOUR HAND LOWER";
+    return "SHOW YOUR HAND";
   }
 }

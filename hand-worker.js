@@ -30,8 +30,8 @@ async function load(model) {
     numHands,
     // The follower only sees the area around a hand we already know is there,
     // so it can be less strict. That keeps hold of blurred or dim hands.
-    minHandDetectionConfidence: numHands === 1 ? 0.35 : 0.5,
-    minHandPresenceConfidence: numHands === 1 ? 0.35 : 0.5,
+    minHandDetectionConfidence: numHands === 1 ? 0.35 : 0.6,
+    minHandPresenceConfidence: numHands === 1 ? 0.35 : 0.6,
     minTrackingConfidence: numHands === 1 ? 0.35 : 0.5,
   });
   chooser = await make("CPU", 2);

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Whack-a-Pixel</title>
-<meta name="claude:search" content="Whack-a-Pixel, a pixel-art arcade game like whack-a-mole. The player moves a hammer with a hand in front of the webcam and bumps a fist towards it to hit red blocks while avoiding green ones for 60 seconds. Has a blue board, combos, three levels and cup and crown prizes.">
+<meta name="claude:search" content="Whack-a-Pixel, a pixel-art arcade game like whack-a-mole. The player moves a hammer with a hand in front of the webcam and points a finger at red blocks to hit them while avoiding green ones for 60 seconds. Has a blue board, combos, three levels and cup and crown prizes.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- The page may only fetch its own files, so no library can send anything out. -->
 <meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:">
@@ -38,12 +38,12 @@ h2 { margin: 0; font: 700 28px/1.1 "Pixelify Sans", system-ui, sans-serif; color
 #close-help { min-width: 48px; padding: 0; display: grid; place-items: center; box-shadow: none; }
 .inside { padding: 4px 20px 20px; display: grid; gap: 14px; }
 .show { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; align-items: center; }
-#bump { width: 100%; min-width: 0; aspect-ratio: 5 / 3; cursor: auto; border: 0; box-shadow: none; }
+#lesson { width: 100%; min-width: 0; aspect-ratio: 5 / 3; cursor: auto; border: 0; box-shadow: none; }
 .inside strong { color: var(--gold); }
 ol, ul { margin: 0; padding-left: 22px; }
 li { margin: 5px 0; }
 #play { justify-self: start; box-shadow: none; }
-@media (max-width: 480px) { .show { grid-template-columns: minmax(0, 1fr); } #bump { max-width: 220px; } }
+@media (max-width: 480px) { .show { grid-template-columns: minmax(0, 1fr); } #lesson { max-width: 220px; } }
 .small { font-size: 14px; opacity: .85; text-align: center; }
 </style>
 </head>
@@ -53,7 +53,7 @@ li { margin: 5px 0; }
 <div class="controls">
   <button id="camera" type="button">Turn on camera</button>
   <button id="open-help" class="plain" type="button">How to play</button>
-  <p id="message" role="status">Move your fist to aim and bump it towards the camera to hit.</p>
+  <p id="message" role="status">Point with your finger and move it onto the red blocks.</p>
 </div>
 <p class="small" id="speed" style="max-width:none"></p>
 <p class="small">The camera picture stays on your device. It is never saved or sent.</p>
@@ -66,18 +66,17 @@ li { margin: 5px 0; }
   </div>
   <div class="inside">
     <div class="show">
-      <canvas id="bump" width="160" height="96" role="img" aria-label="A fist moving towards the camera and back"></canvas>
-      <p><strong>Fist bump the camera.</strong> Make a fist with your knuckles facing the camera. That fist is your hammer.</p>
+      <canvas id="lesson" width="160" height="96" role="img" aria-label="A pointing finger moves onto a red block and hits it"></canvas>
+      <p><strong>Point and touch.</strong> Hold up one finger. Move it onto a red block and it is hit. No clicking and no pushing.</p>
     </div>
     <ol>
-      <li>Sit about an arm's length from the camera and <strong>hold up one fist</strong>. Keep your other hand down.</li>
-      <li>Look at the small camera picture. Keep your fist <strong>inside the gold frame</strong>.</li>
-      <li><strong>Move your fist</strong> to put the gold outline on a block.</li>
-      <li><strong>Bump</strong> your fist about 10 cm towards the camera to smash it, then <strong>pull it back</strong>.</li>
+      <li>Sit about an arm's length from the camera and <strong>point with one finger</strong>. Keep your other hand down.</li>
+      <li>Look at the small camera picture. Keep your fingertip <strong>inside the gold frame</strong>.</li>
+      <li><strong>Move your finger</strong> onto a red block. That's the hit.</li>
     </ol>
     <ul>
       <li><strong>Red block:</strong> hit it, +5 points. Quick hits earn up to 3 more.</li>
-      <li><strong>Green block:</strong> don't hit it, −15 points.</li>
+      <li><strong>Green block:</strong> don't stop on it, −15 points. Passing over it quickly is safe.</li>
       <li><strong>Gold star block:</strong> a rare bonus, +20 points. It leaves quickly, and missing it costs nothing.</li>
       <li><strong>Missed a red:</strong> −3 points. <strong>10 reds in a row:</strong> double points.</li>
       <li><strong>Prizes:</strong> Bronze Cup at 200, Silver Cup at 400, Gold Crown at 600. You have 60 seconds.</li>

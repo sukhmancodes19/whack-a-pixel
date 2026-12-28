@@ -86,20 +86,22 @@ export const PICTURES = {
   ]
 };
 
-// A boxing-glove fist seen from the front, for "fist bump the camera".
+// A gloved hand pointing with one finger.
 // o = outline, l = light, s = main colour, d = dark, w = white cuff
-export const FIST = [
-  ".ooo.ooo.ooo.ooo.",
-  "olllolllolllolllo",
-  "osssosssosssossso",
-  "osssosssosssossso",
-  "osssosssosssossso",
-  "odddodddodddodddo",
-  "oooooooooooooosso",
-  "ollllllllllllosso",
-  "osssssssssssoosso",
-  ".oooooooooooossso",
-  "..osssssssssssso.",
+export const POINTER = [
+  "....ooo..........",
+  "...ollso.........",
+  "...olsso.........",
+  "...olsso.........",
+  "...olsso.........",
+  "...olssoooooo....",
+  "...olssosdsdsoo..",
+  ".ooolssosdsdsdso.",
+  "olsoolssssssssso.",
+  "olssolssssssssso.",
+  ".olsssssssssssso.",
+  "..olssssssssssso.",
   "...osssssssssso..",
-  "...owwwwwwwwwwo.."
+  "....ossssssssso..",
+  "....owwwwwwwwwo.."
 ];
