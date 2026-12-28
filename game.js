@@ -353,14 +353,12 @@ class Game {
     const spot = this.tracker.aim();
     if (!spot) { this.finger = null; return; }
     const target = { x: spot.x * BOARD_WIDTH, y: spot.y * HEIGHT };
-    // The hammer glides, so it can turn back before the end of a quick flick.
-    // Also keep the exact place the camera saw, and count that as touched.
+    // The hammer follows a smooth curve, so on a quick flick it can turn back early.
+    // Also keep the exact place the camera saw, and count that as touched. That way
+    // a hit never has to wait for the hammer.
     const { seen } = this.tracker;
     this.exact = seen ? { x: seen.x * BOARD_WIDTH, y: seen.y * HEIGHT } : target;
-    if (!this.finger) { this.finger = target; return; }
-    const glide = 1 - Math.exp(-dt * 60);   // glide between camera pictures
-    this.finger = { x: this.finger.x + (target.x - this.finger.x) * glide,
-                    y: this.finger.y + (target.y - this.finger.y) * glide };
+    this.finger = target;              // tracker.js already moves it like a hand
   }
 
   // ---- update: change the game world a little, many times a second
@@ -395,12 +393,12 @@ class Game {
   // that comes while the hammer is still busy is remembered, not lost.
   updateTouch(dt) {
     this.rest = Math.max(0, this.rest - dt);
-    const path = this.fingerPath();
+    const path = this.fingerPath(), spot = this.touchSpot();
     for (const pixel of this.pixels) {
       const up = pixel.squash === null && pixel.howFarUp() > 0.15;
-      const on = up && this.finger && this.isOn(pixel, this.finger, 0);
+      const on = up && spot && this.isOn(pixel, spot, 0);
       pixel.touched = on ? pixel.touched + dt : 0;
-      const wanted = pixel.touched >= TOUCH || up && path.some(spot => this.isOn(pixel, spot, WELL_INSIDE));
+      const wanted = pixel.touched >= TOUCH || up && path.some(place => this.isOn(pixel, place, WELL_INSIDE));
       pixel.remembered = wanted ? REMEMBER : pixel.remembered - dt;
     }
     if (this.rest > 0) return;
@@ -413,15 +411,18 @@ class Game {
     this.whack(hit);
   }
 
+  // Where the finger really is: the exact place the camera saw. The drawn hammer runs a
+  // little ahead to stay in step with the hand, and must not touch a block by itself.
+  touchSpot() { return this.tracker && this.finger ? this.exact : this.finger; }
+
   // Every spot the finger passed since the last frame, so a quick flick is not missed.
   fingerPath() {
-    const to = this.finger, from = this.lastFinger ?? to;
+    const to = this.touchSpot(), from = this.lastFinger ?? to;
     this.lastFinger = to;
     if (!to) return [];
     const steps = Math.floor(Math.hypot(to.x - from.x, to.y - from.y) / 4) + 1;
     const path = Array.from({ length: steps }, (_, i) => ({
       x: from.x + (to.x - from.x) * (i + 1) / steps, y: from.y + (to.y - from.y) * (i + 1) / steps }));
-    if (this.tracker && this.exact) path.push(this.exact);
     return path;
   }
 

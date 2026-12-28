@@ -10,10 +10,14 @@ const HAND_LOST_AFTER = 0.6;   // seconds without a hand before we say "no hand"
 const REACH_WIDE = 4.2, REACH_HIGH = 2.9;
 const SMALLEST_REACH = 0.25;   // any smaller and camera noise would shake the hammer
 
-const STEADY = 1.2;            // how much we follow a hand that is nearly still
-const QUICK = 16;              // how much extra we follow a hand that moves fast
-
-const MOST_AHEAD = 0.045;      // seconds we may guess forward to hide the camera's delay
+// How the hammer follows the hand (tuned against simulated natural hand movements)
+const FOLLOW_STILL = 0.495;    // 0 to 1: how much we trust each picture when the hand rests...
+const FOLLOW_MOVING = 0.875;   // ...and when it moves
+const MOVING = 0.6;            // boards per second that count as fully moving
+const SURPRISE = 0.06;         // a jump this big (in boards) also counts as moving
+const LEARN_SPEED = 1.27;      // how quickly a change of speed is believed
+const CURVE_TIME = 1.2;        // length of each curve, in camera pictures
+const MOST_AHEAD = 0.048;      // seconds we may guess forward to hide the camera's delay
 
 // Locking on to one hand
 const SAME_HAND = 0.28;        // a hand cannot jump further than this between pictures
@@ -42,20 +46,54 @@ function isPointing(points) {
   return far(8) > far(6) * 1.1 && [[12, 10], [16, 14], [20, 18]].filter(([tip, joint]) => far(tip) < far(joint) * 1.1).length >= 2;
 }
 
-// Hand still -> smooth a lot (no shaking). Hand moving -> smooth little (no lag).
-class SmoothNumber {
-  value = null;
+// Follows one coordinate the way a hand moves: it speeds up and slows down.
+// The camera gives only about 30 positions a second. For each one we work out the
+// hand's position and speed, then draw a curve to there that starts with the speed
+// the hammer already has. So its speed never jumps, and it never moves in even steps.
+class HandMotion {
+  value = null;                // where the hand is, as far as we know
   speed = 0;
+  #moving = 0;                 // 0 = resting, 1 = moving
+  #curve = null;               // from place a (speed va) to place b (speed vb)
 
-  reset() { this.value = null; this.speed = 0; }
+  reset() { this.value = null; this.speed = 0; this.#moving = 0; }
 
-  update(newValue, dt) {
-    if (this.value === null) { this.value = newValue; return; }
-    const follow = strength => 1 - Math.exp(-2 * Math.PI * strength * dt);
-    this.speed += ((newValue - this.value) / dt - this.speed) * follow(3);
-    // Tiny speeds are only camera noise, so they do not count as moving.
-    const realSpeed = Math.max(0, Math.abs(this.speed) - 0.12);
-    this.value += (newValue - this.value) * follow(STEADY + QUICK * realSpeed);
+  // seen = the new position, dt = seconds since the last picture, age = how old it is
+  update(seen, dt, age) {
+    const time = now();
+    if (this.value === null) {
+      this.value = seen;
+      this.#curve = { start: time, length: 0.001, a: seen, va: 0, b: seen, vb: 0 };
+      return;
+    }
+    const expected = this.value + this.speed * dt, surprise = seen - expected;
+    this.#moving = Math.max(Math.min(1, Math.max(Math.abs(this.speed) / MOVING, (surprise / SURPRISE) ** 2)),
+                            this.#moving * Math.exp(-dt / 0.06));
+    const trust = FOLLOW_STILL + (FOLLOW_MOVING - FOLLOW_STILL) * this.#moving;
+    this.value = expected + trust * surprise;
+    this.speed += LEARN_SPEED * trust * trust / (2 - trust) * surprise / dt;
+    this.speed *= Math.sqrt(Math.min(1, this.#moving / 0.3));    // a resting hand has no speed
+
+    const length = clamp(dt, 0.016, 0.05) * CURVE_TIME;
+    const ahead = Math.min(age * 0.47 + length, MOST_AHEAD);
+    this.#curve = { start: time, length, a: this.at(time), va: this.#speedAt(time),
+                    b: this.value + this.speed * ahead, vb: this.speed };
+  }
+
+  // The place on the curve at a moment. After its end, roll on a little and stop.
+  at(time) {
+    const { start, length, a, va, b, vb } = this.#curve, s = (time - start) / length;
+    if (s >= 1) return b + vb * 0.05 * (1 - Math.exp(-(s - 1) * length / 0.05));
+    const s2 = s * s, s3 = s2 * s;
+    return (2 * s3 - 3 * s2 + 1) * a + (s3 - 2 * s2 + s) * length * va
+         + (3 * s2 - 2 * s3) * b + (s3 - s2) * length * vb;
+  }
+
+  #speedAt(time) {
+    const { start, length, a, va, b, vb } = this.#curve, s = (time - start) / length;
+    if (s >= 1) return vb * Math.exp(-(s - 1) * length / 0.05);
+    const s2 = s * s;
+    return (6 * s2 - 6 * s) * (a - b) / length + (3 * s2 - 4 * s + 1) * va + (3 * s2 - 2 * s) * vb;
   }
 }
 
@@ -74,8 +112,8 @@ export class HandTracker {
   #size = 0;                   // palm length, smoothed
   #misses = 0;                 // pictures in a row without the hand we follow
   #locked = null;              // the hand we follow: { x, y, side, time }
-  #x = new SmoothNumber();
-  #y = new SmoothNumber();
+  #x = new HandMotion();
+  #y = new HandMotion();
   #lastSeen = -9;
   #pictureTime = 0;
   #worker = null;
@@ -296,8 +334,9 @@ export class HandTracker {
     this.#fitReach(size, aspect, x, y, dt);
     this.seen = { x: clamp((x - this.reach.left) / this.reach.w, 0, 1),
                   y: clamp((y - this.reach.top) / this.reach.h, 0, 1) };
-    this.#x.update((x - this.reach.left) / this.reach.w, dt);
-    this.#y.update((y - this.reach.top) / this.reach.h, dt);
+    const age = clamp(now() - this.#pictureTime, 0, 0.2);
+    this.#x.update((x - this.reach.left) / this.reach.w, dt, age);
+    this.#y.update((y - this.reach.top) / this.reach.h, dt, age);
   }
 
   // Fit the reach box to this player, on every picture:
@@ -331,11 +370,8 @@ export class HandTracker {
   // Where the hammer is on the board, from 0 to 1, or null if there is no hand.
   aim() {
     if (!this.handVisible() || this.#x.value === null) return null;
-    // What the camera shows is already a little old, so guess where the hand is now.
-    // A still hand has almost no speed, so this adds no shaking.
-    const ahead = Math.min(now() - this.#pictureTime + 0.02, MOST_AHEAD);
-    const guess = ({ value, speed }) => clamp(value + speed * ahead * Math.min(1, Math.abs(speed) / 0.6), 0, 1);
-    return { x: guess(this.#x), y: guess(this.#y) };
+    const time = now();
+    return { x: clamp(this.#x.at(time), 0, 1), y: clamp(this.#y.at(time), 0, 1) };
   }
 
   // Which part is slow, in plain words. For the line under the game.
