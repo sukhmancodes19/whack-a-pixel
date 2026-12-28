@@ -22,11 +22,11 @@ const COMBO_FOR_DOUBLE = 10;         // this many reds in a row = points x2
 // gap = seconds between groups, stay = how long pixels stay up (1 = normal),
 // group = how many pop up together. Every group has a red AND a green.
 const LEVELS = [
-  { gap: 1.45, stay: 1.25, group: [2, 2] },
-  { gap: 1.40, stay: 1.10, group: [2, 3] },
-  { gap: 1.35, stay: 0.95, group: [3, 4] },
+  { gap: 1.25, stay: 1.05, group: [2, 2] },
+  { gap: 1.20, stay: 0.92, group: [2, 4] },
+  { gap: 1.20, stay: 0.80, group: [3, 4] },
 ];
-const MORE_REDS = 0.7;                 // after the first two, this share of a group is red
+const MORE_REDS = 0.6;                 // after the first two, this share of a group is red
 
 const COLUMNS = 4, ROWS = 3, CELL_WIDTH = 56, CELL_HEIGHT = 52;
 const BOARD_LEFT = 12, BOARD_TOP = 12;
@@ -41,15 +41,15 @@ const RED = [232, 40, 52], GREEN = [112, 232, 96];
 // Prizes, smallest first. Change the names to whatever you want to give.
 const PRIZES = [
   { score: 200, name: "BRONZE CUP", color: [222, 136, 72], picture: "cup" },
-  { score: 400, name: "SILVER CUP", color: [206, 218, 230], picture: "cup" },
-  { score: 600, name: "GOLD CROWN", color: GOLD, picture: "crown" },
+  { score: 500, name: "SILVER CUP", color: [206, 218, 230], picture: "cup" },
+  { score: 900, name: "GOLD CROWN", color: GOLD, picture: "crown" },
 ];
 const ACCURACY_BONUS = [[90, 50], [75, 25]];   // [accuracy in %, points], best first
 
 const KINDS = {
   red: { points: 5, life: 1.7, color: RED },         // hit these
-  green: { points: -10, life: 1.8, color: GREEN },   // do not hit these
-  bonus: { points: 20, life: 1.4, color: GOLD },     // rare and quick; missing it costs nothing
+  green: { points: -10, life: 1.7, color: GREEN },   // do not hit these
+  bonus: { points: 20, life: 1.7, color: GOLD },     // rare and quick; missing it costs nothing
 };
 
 // ------------------------------------------------------------ helpers
@@ -510,8 +510,41 @@ class Game {
   popUpGroup({ group: [smallest, largest], stay }) {
     const kinds = ["red", "green"];
     for (let i = randomInt(smallest, largest); i > 2; i--) kinds.push(Math.random() < MORE_REDS ? "red" : "green");
-    if (Math.random() < 0.5) kinds.reverse();
+    // Reds first, so that the greens can then keep out of the way to them.
+    kinds.sort((a, b) => (a === "green") - (b === "green"));
     for (const kind of kinds) this.popUp(kind, stay);
+  }
+
+  // If a pixel of this kind came up in this hole, how many straight ways to a red
+  // or gold would have a green on them? From the finger, and from one to the next.
+  blockedWays(kind, [column, row]) {
+    const up = this.pixels.filter(p => p.squash === null);
+    const middle = box => ({ x: box.centerX, y: box.top + CELL_HEIGHT / 2 });
+    const greens = up.filter(p => p.kind === "green").map(p => p.box);
+    const wanted = up.filter(p => p.kind !== "green").map(p => middle(p.box));
+    const here = cellBox(column, row);
+    if (kind === "green") greens.push(here); else wanted.push(middle(here));
+    const starts = this.finger ? [this.finger, ...wanted] : wanted;
+
+    let blocked = 0;
+    for (const from of starts) for (const to of wanted) {
+      if (from === to) continue;
+      const steps = Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 6);
+      const crosses = greens.some(box => {
+        for (let i = 0; i <= steps; i++) {
+          const x = from.x + (to.x - from.x) * i / steps, y = from.y + (to.y - from.y) * i / steps;
+          if (x > box.left && x < box.left + CELL_WIDTH && y > box.top && y < box.bottom) return true;
+        }
+        return false;
+      });
+      if (crosses) blocked += from === this.finger ? 3 : 1;      // the way from the finger matters most
+    }
+    // Never right beside the finger either: a small shake should not touch a green.
+    if (kind === "green" && this.finger) {
+      const at = this.holeAt(this.finger);
+      if (Math.max(Math.abs(at.column - column), Math.abs(at.row - row)) <= 1) blocked += 2;
+    }
+    return blocked;
   }
 
   popUp(kind, stay) {
@@ -526,10 +559,12 @@ class Game {
     for (let c = 0; c < COLUMNS; c++) for (let r = 0; r < ROWS; r++) {
       if (!used.has(c + "," + r)) free.push([c, r]);
     }
-    // Spread them out: use holes with the fewest pixels right next to them.
+    // Pick the fairest hole: first, one where no green stands in the way of a red;
+    // then, one with the fewest pixels right next to it.
     const crowd = ([c, r]) => this.pixels.filter(p => Math.abs(p.column - c) + Math.abs(p.row - r) === 1).length;
-    const least = Math.min(...free.map(crowd));
-    const [column, row] = pick(free.filter(hole => crowd(hole) === least));
+    const unfair = hole => 10 * this.blockedWays(kind, hole) + crowd(hole);
+    const least = Math.min(...free.map(unfair));
+    const [column, row] = pick(free.filter(hole => unfair(hole) === least));
     this.lastCell = column + "," + row;
     const pixel = new Pixel(kind, column, row, stay);
     if (this.tracker) pixel.life += CAMERA_DELAY;            // your hand arrives a little late
