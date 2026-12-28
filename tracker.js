@@ -1,20 +1,36 @@
 // tracker.js - the "eyes" of the game.
-// Reads the webcam, asks MediaPipe where the hand is, and smooths the fingertip.
+// Sends webcam pictures to hand-worker.js, then works out two things:
+// where the palm is (to aim) and whether the hand has just become a fist (to hit).
 
-const INDEX_FINGERTIP = 8;     // MediaPipe numbers the 21 hand points 0 to 20
 const HAND_LOST_AFTER = 0.25;  // seconds without a hand before we say "no hand"
 
-// Only this middle part of the camera picture is used, so a small hand
-// movement covers the whole board. Smaller box = faster hammer.
-const REACH = { left: 0.20, top: 0.15, right: 0.80, bottom: 0.72 };
+// The palm only has to move inside this middle part of the camera picture to
+// cover the whole board, so your arm never has to leave the camera's view.
+// Smaller box = less arm movement, but a more sensitive hammer.
+const REACH = { left: 0.25, top: 0.30, right: 0.75, bottom: 0.72 };
 
-const STEADY = 0.6;            // how much we follow a hand that is nearly still
-const QUICK = 14;              // how much extra we follow a hand that moves fast
-const LOOK_AHEAD = 0.02;       // seconds to guess forward, to cancel camera delay
+const STEADY = 0.8;            // how much we follow a hand that is nearly still
+const QUICK = 9;               // how much extra we follow a hand that moves fast
+
+// Fist: how far the fingertips are from the wrist, compared with the middle joints.
+// About 1.3 for an open hand and 0.8 for a fist. Two different limits, so a hand
+// that is half closed cannot flicker and hit twice.
+const FIST_BELOW = 1.0;
+const OPEN_ABOVE = 1.12;
+const AIM_MEMORY = 0.2;        // closing the hand moves it, so use the aim from before
+
 const MODEL_BYTES = 7819105;
+const PALM = [0, 5, 9, 13, 17];                              // wrist and the knuckles
+const FINGERS = [[8, 6], [12, 10], [16, 14], [20, 18]];      // [tip, middle joint]
 
 const now = () => performance.now() / 1000;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
+const average = list => list.reduce((sum, n) => sum + n, 0) / list.length;
+
+export function openness(points) {
+  const fromWrist = p => Math.hypot(p.x - points[0].x, p.y - points[0].y, p.z - points[0].z);
+  return average(FINGERS.map(([tip, joint]) => fromWrist(points[tip]) / fromWrist(points[joint])));
+}
 
 // Hand still -> smooth a lot (no shaking). Hand moving -> smooth little (no lag).
 class SmoothNumber {
@@ -36,30 +52,37 @@ class SmoothNumber {
 export class HandTracker {
   status = "STARTING";
   ready = false;
-  fps = 0;
+  fps = 0;                     // pictures handled per second
+  delay = 0;                   // milliseconds from picture to answer
+  fist = false;
+  palm = null;                 // palm in the camera picture (0 to 1), for the preview
   video = document.createElement("video");
-  crop = { x: 0, y: 0, w: 1, h: 1 };   // the 16:9 part of the camera picture we use
-  rawFinger = null;                    // finger inside that part, for the preview
   #x = new SmoothNumber();
   #y = new SmoothNumber();
   #lastSeen = -9;
   #pictureTime = 0;
-  #landmarker = null;
+  #openAim = null;             // where we aimed when the hand was last clearly open
+  #hit = null;                 // a new fist that the game has not used yet
+  #worker = null;
+  #busy = false;
   #stream = null;
 
   // Must be called from a click, because the browser asks for permission here.
   async start() {
     this.status = "ALLOW THE CAMERA";
+    // Most laptop cameras are 16:9. Smaller sizes often cut off the sides, and
+    // resizeMode "none" tells the browser not to cut either: the widest view.
     this.#stream = await navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 640 }, height: { ideal: 360 },
-               frameRate: { ideal: 60 }, facingMode: "user" },
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 },
+               resizeMode: { ideal: "none" }, facingMode: "user" },
       audio: false,
     });
+    await this.#zoomOut();
     this.video.muted = true;
     this.video.playsInline = true;
     this.video.srcObject = this.#stream;
     await this.video.play();
-    this.#landmarker = await this.#loadModel();
+    await this.#startWorker(await this.#downloadModel());
     this.ready = true;
     this.status = "CAMERA READY";
     this.#watch();
@@ -68,11 +91,20 @@ export class HandTracker {
   stop() {
     this.ready = false;
     this.#stream?.getTracks().forEach(track => track.stop());
-    this.#landmarker?.close();
-    this.#landmarker = null;
+    this.#worker?.terminate();
+    this.#worker = null;
   }
 
-  async #loadModel() {
+  // A few cameras can zoom. If this one can, use its widest setting.
+  async #zoomOut() {
+    try {
+      const track = this.#stream.getVideoTracks()[0];
+      const zoom = track.getCapabilities?.().zoom;
+      if (zoom) await track.applyConstraints({ advanced: [{ zoom: zoom.min }] });
+    } catch { /* this camera has no zoom */ }
+  }
+
+  async #downloadModel() {
     this.status = "LOADING HAND TRACKER";
     const reply = await fetch("lib/hand_landmarker.task");
     if (!reply.ok) throw new Error("Hand model: " + reply.status);
@@ -81,67 +113,83 @@ export class HandTracker {
     let got = 0;
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) return model;
       model.set(value, got);
       got += value.length;
       this.status = `LOADING HAND TRACKER ${Math.round(100 * got / MODEL_BYTES)}%`;
     }
-    this.status = "STARTING HAND TRACKER";
-    const { HandLandmarker } = await import("./lib/vision_bundle.mjs");
-    const files = {
-      wasmLoaderPath: new URL("lib/vision_wasm_internal.js", document.baseURI).href,
-      wasmBinaryPath: new URL("lib/vision_wasm_internal.wasm", document.baseURI).href,
-    };
-    const make = delegate => HandLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetBuffer: model.slice(), delegate },
-      runningMode: "VIDEO",
-      numHands: 1,
-    });
-    try {
-      return await make("GPU");        // the graphics chip is fastest
-    } catch (error) {
-      console.warn("No GPU, using the processor instead:", error);
-      return await make("CPU");
-    }
   }
 
-  // Look at every new camera picture once.
+  #startWorker(model) {
+    this.status = "STARTING HAND TRACKER";
+    this.#worker = new Worker("hand-worker.js");
+    return new Promise((resolve, reject) => {
+      this.#worker.onerror = event => reject(new Error(event.message || "Worker failed"));
+      this.#worker.onmessage = ({ data }) => {
+        if (data.ready) resolve();
+        else if (data.error) reject(new Error(data.error));
+        else this.#useAnswer(data);
+      };
+      this.#worker.postMessage({ model }, [model.buffer]);
+    });
+  }
+
+  // Send each new camera picture, but never while the last one is being studied.
+  // Waiting pictures would pile up, and the hammer would fall further behind.
   #watch() {
     let lastVideoTime = -1;
-    const look = () => {
-      if (!this.#landmarker) return;
-      if (this.video.currentTime !== lastVideoTime && this.video.videoWidth) {
-        lastVideoTime = this.video.currentTime;
-        this.#findFinger();
+    const look = async () => {
+      if (!this.#worker) return;
+      const { video } = this;
+      if (!this.#busy && video.videoWidth && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+        this.#busy = true;
+        const time = performance.now();
+        try {
+          const picture = await createImageBitmap(video, {
+            resizeWidth: 640, resizeHeight: Math.round(640 * video.videoHeight / video.videoWidth) });
+          this.#worker?.postMessage({ picture, time }, [picture]);
+        } catch { this.#busy = false; }
       }
       requestAnimationFrame(look);
     };
     look();
   }
 
-  #findFinger() {
-    const time = now();
-    const dt = clamp(time - this.#pictureTime, 0.001, 0.2);
-    if (this.#pictureTime) this.fps += (1 / dt - this.fps) * 0.1;
-    this.#pictureTime = time;
+  #useAnswer({ points, points3d, time }) {
+    this.#busy = false;
+    const pictureTime = time / 1000;
+    const dt = clamp(pictureTime - this.#pictureTime, 0.001, 0.2);
+    if (this.#pictureTime) {
+      this.fps += (1 / dt - this.fps) * 0.1;
+      this.delay += (performance.now() - time - this.delay) * 0.1;
+    }
+    this.#pictureTime = pictureTime;
+    if (points) this.useHand(points, points3d, dt);
+  }
 
-    // Which part of the picture has the same wide shape as the game?
-    const { videoWidth: width, videoHeight: height } = this.video;
-    const wide = width * 9 > height * 16;
-    const w = wide ? height * 16 / 9 / width : 1;
-    const h = wide ? 1 : width * 9 / 16 / height;
-    this.crop = { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+  useHand(points, points3d, dt) {
+    const isNewHand = !this.handVisible();
+    if (isNewHand) { this.#x.reset(); this.#y.reset(); this.#openAim = null; }
 
-    const hand = this.#landmarker.detectForVideo(this.video, performance.now()).landmarks[0];
-    if (!hand) return;
-    const tip = hand[INDEX_FINGERTIP];
-    const x = 1 - (tip.x - this.crop.x) / w;      // 1 - x makes it act like a mirror
-    const y = (tip.y - this.crop.y) / h;
-    if (!this.handVisible()) { this.#x.reset(); this.#y.reset(); }
+    // The middle of the palm stays still when the fingers close, a fingertip does not.
+    const x = 1 - average(PALM.map(i => points[i].x));       // 1 - x: like a mirror
+    const y = average(PALM.map(i => points[i].y));
     this.#x.update((x - REACH.left) / (REACH.right - REACH.left), dt);
     this.#y.update((y - REACH.top) / (REACH.bottom - REACH.top), dt);
-    this.rawFinger = { x, y };
+    this.palm = { x, y };
+    const time = now();
     this.#lastSeen = time;
+
+    const open = openness(points3d);
+    const aim = this.aim();
+    if (open > OPEN_ABOVE) this.#openAim = { ...aim, time };
+    if (isNewHand) this.fist = open < FIST_BELOW;            // arriving as a fist: no hit
+    else if (!this.fist && open < FIST_BELOW) {
+      this.fist = true;
+      const before = this.#openAim;
+      this.#hit = before && time - before.time < AIM_MEMORY ? before : aim;
+    } else if (this.fist && open > OPEN_ABOVE) this.fist = false;
   }
 
   handVisible() {
@@ -150,12 +198,16 @@ export class HandTracker {
     return now() - this.#lastSeen <= patience;
   }
 
-  // Finger position on the board from 0 to 1, or null if there is no hand.
-  finger() {
+  // Where the hammer points on the board, from 0 to 1, or null if there is no hand.
+  aim() {
     if (!this.handVisible() || this.#x.value === null) return null;
-    const ahead = Math.min(now() - this.#pictureTime, LOOK_AHEAD);
-    const guess = number => clamp(
-      number.value + number.speed * ahead * Math.min(1, Math.abs(number.speed) / 0.5), 0, 1);
-    return { x: guess(this.#x), y: guess(this.#y) };
+    return { x: clamp(this.#x.value, 0, 1), y: clamp(this.#y.value, 0, 1) };
+  }
+
+  // Each fist is handed over once: one fist = one hit, however long it stays closed.
+  takeHit() {
+    const hit = this.#hit;
+    this.#hit = null;
+    return hit;
   }
 }

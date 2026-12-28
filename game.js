@@ -1,4 +1,5 @@
 // game.js - Whack-a-Pixel: hit the RED pixels, leave the GREEN ones alone.
+// Move your open hand to aim, close your fist to hit.
 import { FONT, PICTURES } from "./art.js";
 import { HandTracker } from "./tracker.js";
 
@@ -6,8 +7,6 @@ import { HandTracker } from "./tracker.js";
 const WIDTH = 320, HEIGHT = 180;     // drawn tiny, then enlarged = pixel look
 const BOARD_WIDTH = 248;             // board on the left, score panel on the right
 const ROUND_SECONDS = 60;
-const HOLD_TO_START = 0.7;
-const GREEN_DELAY = 0.22;            // passing over a green quickly is safe
 const MISS_PENALTY = 3;
 const QUICK_BONUS = { PERFECT: 3, GREAT: 1, OK: 0 };
 const COMBO_FOR_DOUBLE = 10;         // this many reds in a row = points x2
@@ -15,9 +14,9 @@ const COMBO_FOR_DOUBLE = 10;         // this many reds in a row = points x2
 // gap = seconds between groups, stay = how long pixels stay up (1 = normal),
 // group = how many pop up together. Every group has a red AND a green.
 const LEVELS = [
-  { gap: 1.05, stay: 0.85, group: [2, 2] },
-  { gap: 1.10, stay: 0.74, group: [2, 4] },
-  { gap: 1.10, stay: 0.62, group: [3, 5] },
+  { gap: 1.15, stay: 1.00, group: [2, 2] },
+  { gap: 1.15, stay: 0.86, group: [2, 4] },
+  { gap: 1.15, stay: 0.74, group: [3, 5] },
 ];
 
 const COLUMNS = 4, ROWS = 3, CELL_WIDTH = 56, CELL_HEIGHT = 52;
@@ -182,7 +181,6 @@ function drawBlock(color, x, bottom, height = 30, flash = false) {
 
 class Pixel {
   age = 0;
-  touchTime = 0;
   squash = null;                       // counts down after being hit
 
   constructor(kind, column, row, stay) {
@@ -192,11 +190,6 @@ class Pixel {
 
   howFarUp() {                         // 0 = hidden in the hole, 1 = fully up
     return Math.max(0, Math.min(1, this.age / 0.10, (this.life - this.age) / 0.15));
-  }
-
-  contains({ x, y }) {
-    const { left, top, bottom } = this.box;
-    return x >= left + 3 && x < left + CELL_WIDTH - 3 && y >= top + 2 && y < bottom - 2;
   }
 
   draw() {
@@ -252,9 +245,6 @@ class Game {
   problem = "";                        // short reason why the camera did not start
   pointer = null;                      // where the mouse or touch is
   finger = null;
-  oldFinger = null;
-  hold = 0;
-  buttonArmed = true;
   clock = 0;
   shake = 0;
   swing = 0;
@@ -299,7 +289,6 @@ class Game {
   start() {
     this.resetRound();
     this.state = "countdown";
-    this.hold = 0;
     playSound("start");
   }
 
@@ -317,14 +306,13 @@ class Game {
   }
 
   readFinger(dt) {
-    this.oldFinger = this.finger;
     if (this.useMouse) { this.finger = this.pointer; return; }
     if (!this.tracker) { this.finger = null; return; }
-    const spot = this.tracker.finger();
+    const spot = this.tracker.aim();
     if (!spot) { this.finger = null; return; }
     const target = { x: spot.x * BOARD_WIDTH, y: spot.y * HEIGHT };
     if (!this.finger) { this.finger = target; return; }
-    const glide = 1 - Math.exp(-dt * 70);   // glide between camera pictures
+    const glide = 1 - Math.exp(-dt * 45);   // glide between camera pictures
     this.finger = { x: this.finger.x + (target.x - this.finger.x) * glide,
                     y: this.finger.y + (target.y - this.finger.y) * glide };
   }
@@ -333,11 +321,12 @@ class Game {
   update(dt) {
     this.clock += dt;
     this.readFinger(dt);
+    const fist = this.tracker?.takeHit();
+    if (fist) this.hit({ x: fist.x * BOARD_WIDTH, y: fist.y * HEIGHT });
     this.shake = Math.max(0, this.shake - dt);
     this.swing = Math.max(0, this.swing - dt);
     this.updateEffects(dt);
-    if (this.state === "title" || this.state === "over") this.updateButton(dt);
-    else if (this.state === "countdown") {
+    if (this.state === "countdown") {
       const before = Math.ceil(this.countdown);
       this.countdown -= dt;
       if (this.countdown <= 0) this.state = "playing";
@@ -347,15 +336,28 @@ class Game {
     else if (this.state === "prize") this.updatePrize(dt);
   }
 
-  updateButton(dt) {
-    if (this.useMouse) return;         // a mouse or touch presses it with a click
-    if (!this.onButton(this.finger)) {
-      this.hold = 0;
-      this.buttonArmed = true;         // after a round, the finger must leave first
-    } else if (this.buttonArmed) {
-      this.hold += dt;
-      if (this.hold >= HOLD_TO_START) this.start();
+  // One fist (or click) = one swing at one hole, never more.
+  hit(spot) {
+    if (this.state === "title" || this.state === "over") {
+      if (this.onButton(spot)) this.press();
+      return;
     }
+    if (this.state !== "playing") return;
+    const { column, row } = this.holeAt(spot);
+    const box = cellBox(column, row);
+    this.swing = 0.14;
+    this.swingSpot = { x: box.centerX, y: box.bottom - 22 };
+    const pixel = this.pixels.find(p => p.column === column && p.row === row
+                                        && p.squash === null && p.howFarUp() > 0.3);
+    if (pixel) this.whack(pixel);
+    else playSound("tick");            // an empty hole: nothing won, nothing lost
+  }
+
+  // The hole nearest to a spot, so aiming a little outside the board still works.
+  holeAt({ x, y }) {
+    const limit = (n, most) => Math.min(most - 1, Math.max(0, Math.floor(n)));
+    return { column: limit((x - BOARD_LEFT) / CELL_WIDTH, COLUMNS),
+             row: limit((y - BOARD_TOP) / CELL_HEIGHT, ROWS) };
   }
 
   updateRound(dt) {
@@ -378,31 +380,10 @@ class Game {
     for (const pixel of this.pixels) {
       if (pixel.squash !== null) { pixel.squash -= dt; continue; }
       pixel.age += dt;
-      if (this.isWhacked(pixel, dt)) this.whack(pixel);
-      else if (pixel.age >= pixel.life && pixel.kind === "red") this.miss(pixel);
+      if (pixel.age >= pixel.life && pixel.kind === "red") this.miss(pixel);
     }
     this.pixels = this.pixels.filter(
       p => p.squash !== null ? p.squash > 0 : p.age < p.life);
-  }
-
-  // Every spot the finger passed since the last frame, so that a very fast
-  // move cannot jump over a hole.
-  fingerPath() {
-    const from = this.oldFinger ?? this.finger, to = this.finger;
-    const steps = Math.floor(Math.hypot(to.x - from.x, to.y - from.y) / 4) + 1;
-    return Array.from({ length: steps }, (_, i) => ({
-      x: from.x + (to.x - from.x) * (i + 1) / steps,
-      y: from.y + (to.y - from.y) * (i + 1) / steps,
-    }));
-  }
-
-  isWhacked(pixel, dt) {
-    if (!this.finger || pixel.howFarUp() < 0.5) { pixel.touchTime = 0; return false; }
-    if (pixel.kind === "green") {
-      pixel.touchTime = pixel.contains(this.finger) ? pixel.touchTime + dt : 0;
-      return pixel.touchTime >= GREEN_DELAY;
-    }
-    return this.fingerPath().some(spot => pixel.contains(spot));
   }
 
   miss(pixel) {
@@ -430,9 +411,7 @@ class Game {
     this.changeScore(points);
     playSound(pixel.kind);
     pixel.squash = 0.14;
-    this.swing = 0.14;
     const x = pixel.box.centerX, y = pixel.box.bottom - 22;
-    this.swingSpot = { x, y };
     const color = points < 0 ? GREEN : WHITE;
     this.popups.push({ text: (points > 0 ? "+" : "") + points, x, y: y - 20, time: 0.7, color, size: 2 });
     if (word) this.popups.push({ text: word, x, y: y - 6, time: 0.7, color, size: 1 });
@@ -454,10 +433,6 @@ class Game {
     if (this.pixels.length >= 8) return;
     const used = new Set(this.pixels.map(p => p.column + "," + p.row));
     used.add(this.lastCell);
-    if (this.finger) {                 // never right under the hammer
-      used.add(Math.floor((this.finger.x - BOARD_LEFT) / CELL_WIDTH) + "," +
-               Math.floor((this.finger.y - BOARD_TOP) / CELL_HEIGHT));
-    }
     const free = [];
     for (let c = 0; c < COLUMNS; c++) for (let r = 0; r < ROWS; r++) {
       if (!used.has(c + "," + r)) free.push([c, r]);
@@ -477,8 +452,6 @@ class Game {
       this.changeScore(this.bonus);
     }
     this.state = this.prize < 0 ? "over" : "prize";
-    this.hold = 0;
-    this.buttonArmed = false;
     if (this.score > this.best) {
       this.best = this.score;
       this.newRecord = true;
@@ -529,6 +502,7 @@ class Game {
         fill((x + y) / 16 % 2 ? BOARD_LIGHT : BOARD, x, y, 16, 16);
       }
     }
+    if (this.state === "playing" && this.finger) this.drawAim();
     [...this.pixels].sort((a, b) => a.row - b.row).forEach(pixel => pixel.draw());
     if (onBoard) this.drawPrizeBar();
     if (this.state === "prize") this.drawPrize();
@@ -550,6 +524,16 @@ class Game {
     if (this.state !== "prize") this.drawHammer();
     ctx.restore();
     this.drawPanel();
+  }
+
+  // Light up the hole that a hit would land on.
+  drawAim() {
+    const { column, row } = this.holeAt(this.finger);
+    const { left, top } = cellBox(column, row), w = CELL_WIDTH, h = CELL_HEIGHT;
+    fill(GOLD, left, top, w, 2);
+    fill(GOLD, left, top + h - 2, w, 2);
+    fill(GOLD, left, top, 2, h);
+    fill(GOLD, left + w - 2, top, 2, h);
   }
 
   drawPrizeBar() {
@@ -622,28 +606,33 @@ class Game {
       drawText(this.useMouse ? "OR TOUCH" : "IS OFF", middle, y + 20, WHITE, 1, centered);
       return;
     }
-    const { video, crop, rawFinger, fps } = this.tracker;
-    if (video.videoWidth) {
+    const { video, palm, fist, fps, delay } = this.tracker;
+    if (video.videoWidth) {            // the whole picture, so you see all it sees
+      const size = Math.min(width / video.videoWidth, height / video.videoHeight);
+      const w = video.videoWidth * size, h = video.videoHeight * size;
       ctx.save();
       ctx.imageSmoothingEnabled = true;
-      ctx.translate(x + width, y);
+      ctx.translate(x + (width + w) / 2, y + (height - h) / 2);
       ctx.scale(-1, 1);                // mirror
-      ctx.drawImage(video, crop.x * video.videoWidth, crop.y * video.videoHeight,
-                    crop.w * video.videoWidth, crop.h * video.videoHeight, 0, 0, width, height);
+      ctx.drawImage(video, 0, 0, w, h);
       ctx.restore();
     }
     if (!this.tracker.ready) return;
     const seen = this.tracker.handVisible();
-    if (seen) fill(GOLD, x + rawFinger.x * width - 1, y + rawFinger.y * height - 1, 3, 3);
-    drawText(seen ? "HAND OK" : "NO HAND", middle, y + 42, seen ? WHITE : CORAL, 1, centered);
-    drawText(Math.round(fps) + " FPS", middle, y + 51, LABEL, 1, centered);
+    if (seen) {
+      const w = Math.min(width, height * video.videoWidth / video.videoHeight);
+      fill(fist ? CORAL : GOLD, x + (width - w) / 2 + palm.x * w - 1, y + palm.y * height - 1, 4, 4);
+    }
+    drawText(!seen ? "NO HAND" : fist ? "FIST" : "OPEN HAND", middle, y + 42,
+             !seen ? CORAL : fist ? GOLD : WHITE, 1, centered);
+    drawText(`${Math.round(fps)} FPS ${Math.round(delay)} MS`, middle, y + 51, LABEL, 1, centered);
   }
 
   drawButton(label) {
     const left = MIDDLE - 46, top = 118;
     fill(INK, left - 2, top, 96, 30);
     fill(GOLD, left, top, 92, 26);
-    fill(WHITE, left, top, 92 * Math.min(1, this.hold / HOLD_TO_START), 26);
+    if (this.onButton(this.finger)) fill(WHITE, left, top, 92, 26);
     drawText(label, MIDDLE, top + 6, INK, 3, { center: true });
   }
 
@@ -661,7 +650,7 @@ class Game {
       return;
     }
     const tip = !this.tracker ? "PRESS START TO TURN ON YOUR CAMERA"
-      : this.tracker.ready ? "POINT YOUR FINGER AND HOLD IT ON START" : this.tracker.status;
+      : this.tracker.ready ? "MOVE YOUR HAND TO START, THEN MAKE A FIST" : this.tracker.status;
     drawText(tip, MIDDLE, 158, WHITE, 1, POSTER);
   }
 
@@ -677,6 +666,8 @@ class Game {
              MIDDLE, 95, WHITE, 1, { center: true });
     if (this.newRecord) drawText("NEW HIGH SCORE!", MIDDLE, 106, WHITE, 1, POSTER);
     this.drawButton("AGAIN");
+    drawText(this.useMouse ? "PRESS AGAIN TO PLAY" : "MAKE A FIST ON AGAIN TO PLAY", MIDDLE, 158,
+             WHITE, 1, POSTER);
   }
 
   drawHammer() {
@@ -720,7 +711,7 @@ async function turnOnCamera() {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error("No camera support"), { name: "NoCamera" });
     await tracker.start();
     cameraButton.textContent = "Turn camera off";
-    message.textContent = "Point with your index finger, about an arm's length from the camera.";
+    message.textContent = "Show your open palm to the camera. Move it to aim, close your fist to hit, then open it again.";
   } catch (error) {
     console.error(error);
     tracker.stop();
@@ -757,7 +748,8 @@ canvas.addEventListener("pointerdown", event => {
   game.pointer = pointerSpot(event);
   // On a touch screen each tap is a new place, not a slide from the last one.
   if (event.pointerType !== "mouse" && game.useMouse) game.finger = null;
-  if (game.state === "prize" || game.onButton(game.pointer)) game.press();
+  if (game.state === "prize" || game.onButton(game.pointer) && game.state !== "playing") game.press();
+  else if (game.useMouse) game.hit(game.pointer);
 });
 addEventListener("keydown", event => {
   if (event.code !== "Space" || event.target === cameraButton) return;
