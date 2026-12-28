@@ -1,6 +1,6 @@
 // game.js - Whack-a-Pixel: hit the RED pixels, leave the GREEN ones alone.
-// Move your hand to aim, punch towards the camera to hit.
-import { FONT, PICTURES } from "./art.js";
+// Move your fist to aim, bump it towards the camera to hit.
+import { FIST, FONT, PICTURES } from "./art.js";
 import { HandTracker } from "./tracker.js";
 
 // ------------------------------------------------------------ settings
@@ -94,6 +94,16 @@ function drawPicture(name, x, y, color, size) {
   }
   if (size > 2) fill(WHITE, left + 3 * size, top + 5 * size, size, 2 * size);
 }
+
+const FIST_COLORS = { o: INK, l: [255, 232, 130], s: GOLD, d: [214, 160, 30], w: WHITE };
+function drawFist(x, y, size) {        // middle at (x, y)
+  const left = Math.round(x - FIST[0].length * size / 2), top = Math.round(y - FIST.length * size / 2);
+  FIST.forEach((row, r) => [...row].forEach((dot, c) => {
+    if (dot !== ".") fill(FIST_COLORS[dot], left + c * size, top + r * size, size, size);
+  }));
+}
+// How far a repeating bump has come at this moment: 0 = pulled back, 1 = at the camera
+const bumpAt = seconds => Math.max(0, Math.sin(seconds * 4)) ** 2;
 
 function makeCanvas(width, height, draw) {
   const picture = document.createElement("canvas");
@@ -556,7 +566,7 @@ class Game {
         fill(this.banner.color, 0, 168, BOARD_WIDTH, 12);
         drawText(this.banner.text, MIDDLE, 169, INK, biggestSize(this.banner.text, 230, 2), { center: true });
       } else if (!this.finger && this.tracker) {
-        drawText("SHOW YOUR HAND", MIDDLE, 80, WHITE, 2, POSTER);
+        drawText("SHOW YOUR FIST", MIDDLE, 80, WHITE, 2, POSTER);
       }
     }
     if (this.state !== "prize") this.drawHammer();
@@ -663,7 +673,7 @@ class Game {
     }
     fill(LAMP_OFF, x, y + 38, width, 3);                     // punch meter: full = hit
     if (seen) fill(this.swing > 0 ? WHITE : CORAL, x, y + 38, this.swing > 0 ? width : width * push, 3);
-    drawText(!seen ? "NO HAND" : "HAND OK", middle, y + 44, seen ? WHITE : CORAL, 1, centered);
+    drawText(!seen ? "NO FIST" : "FIST OK", middle, y + 44, seen ? WHITE : CORAL, 1, centered);
     drawText(`${Math.round(fps)} FPS ${Math.round(delay)} MS`, middle, y + 53, LABEL, 1, centered);
   }
 
@@ -683,13 +693,14 @@ class Game {
       drawText(label, x + 21, 90, WHITE, 2, { shadow: true });
     }
     this.drawButton("START");
+    drawFist(208, 131, bumpAt(this.clock) > 0.5 ? 3 : 2);      // the fist bump, on the side
     if (this.problem) {
       drawText(this.problem, MIDDLE, 153, GOLD, 1, POSTER);
       drawText("PRESS START TO PLAY WITH MOUSE OR TOUCH", MIDDLE, 164, WHITE, 1, POSTER);
       return;
     }
     const tip = !this.tracker ? "PRESS START TO TURN ON YOUR CAMERA"
-      : this.tracker.ready ? "HOLD YOUR HAND ON START, OR PUNCH IT" : this.tracker.status;
+      : this.tracker.ready ? "MOVE YOUR FIST TO START AND BUMP IT" : this.tracker.status;
     drawText(tip, MIDDLE, 158, WHITE, 1, POSTER);
   }
 
@@ -705,7 +716,7 @@ class Game {
              MIDDLE, 95, WHITE, 1, { center: true });
     if (this.newRecord) drawText("NEW HIGH SCORE!", MIDDLE, 106, WHITE, 1, POSTER);
     this.drawButton("AGAIN");
-    drawText(this.useMouse ? "PRESS AGAIN TO PLAY" : "HOLD YOUR HAND ON AGAIN, OR PUNCH IT", MIDDLE, 158,
+    drawText(this.useMouse ? "PRESS AGAIN TO PLAY" : "MOVE YOUR FIST TO AGAIN AND BUMP IT", MIDDLE, 158,
              WHITE, 1, POSTER);
   }
 
@@ -750,7 +761,7 @@ async function turnOnCamera() {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error("No camera support"), { name: "NoCamera" });
     await tracker.start();
     cameraButton.textContent = "Turn camera off";
-    message.textContent = "Move your hand to aim. Punch towards the camera to hit, then pull back. The red bar under your picture fills as you punch.";
+    message.textContent = "Move your fist to aim. Bump it towards the camera to hit, then pull back.";
   } catch (error) {
     console.error(error);
     tracker.stop();
@@ -776,6 +787,41 @@ cameraButton.addEventListener("click", () => {
   turnOnCamera();
 });
 
+// ---- the instructions box
+const help = document.getElementById("help");
+const bump = document.getElementById("bump");
+
+const playButton = document.getElementById("play");
+document.getElementById("open-help").addEventListener("click", () => {
+  if (game.tracker || game.useMouse) playButton.textContent = "Back to the game";
+  help.showModal();
+});
+document.getElementById("close-help").addEventListener("click", () => help.close());
+playButton.addEventListener("click", () => {
+  help.close();
+  if (!game.tracker && !game.useMouse) turnOnCamera();
+});
+help.addEventListener("click", event => {        // a click outside the box closes it too
+  if (event.target === help) help.close();
+});
+help.showModal();
+
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+function drawBump(seconds) {                     // the moving fist in the box
+  const old = ctx;
+  ctx = bump.getContext("2d");
+  fill(BOARD, 0, 0, bump.width, bump.height);
+  const push = calm.matches ? 1 : bumpAt(seconds);
+  if (push > 0.8) {
+    for (let i = 0; i < 12; i++) {
+      const angle = i * Math.PI / 6;
+      for (let far = 52; far < 66; far += 4) fill(WHITE, 80 + Math.cos(angle) * far, 48 + Math.sin(angle) * far * 0.75, 3, 3);
+    }
+  }
+  drawFist(80, 48, 2 + Math.round(push * 3));
+  ctx = old;
+}
+
 function pointerSpot(event) {
   const box = canvas.getBoundingClientRect();
   return { x: (event.clientX - box.left) * WIDTH / box.width,
@@ -791,7 +837,7 @@ canvas.addEventListener("pointerdown", event => {
   else if (game.useMouse) game.hit(game.pointer);
 });
 addEventListener("keydown", event => {
-  if (event.code !== "Space" || event.target === cameraButton) return;
+  if (event.code !== "Space" || help.open || event.target.tagName === "BUTTON") return;
   event.preventDefault();
   turnOnSound();
   if (!event.repeat) game.press();
@@ -801,7 +847,8 @@ let last = performance.now();
 function frame(time) {
   const dt = Math.min(Math.max(0, time - last) / 1000, 0.05);
   last = time;
-  game.update(dt);
+  if (help.open) drawBump(time / 1000);          // the game waits while you read
+  else game.update(dt);
   game.draw();
   requestAnimationFrame(frame);
 }

@@ -20,6 +20,10 @@ const PUNCH_TIME = 0.45;       // ...within this many seconds, so slow drifting 
 const LOCK_AT = 0.05;          // from this much growth on, the aim is held still
 const PULL_BACK = 0.06;        // pull back this much to be ready for the next punch
 
+// Locking on to one hand
+const SAME_HAND = 0.28;        // a hand cannot jump further than this between pictures
+const WAIT_FOR_HAND = 1.0;     // seconds to wait for a lost hand before taking another
+
 const MODEL_BYTES = 7819105;
 const PALM = [0, 5, 9, 13, 17];                              // wrist and the knuckles
 
@@ -35,6 +39,12 @@ function palmLength(points, aspect) {
   const along = average([length(0, 5), length(0, 9), length(0, 13), length(0, 17)]);
   return Math.max(along, length(5, 17) * 1.2);               // 1 = full picture height
 }
+
+// A folded finger has its tip nearer to the wrist than its middle joint.
+const isFist = points => [[8, 6], [12, 10], [16, 14], [20, 18]].filter(([tip, joint]) => {
+  const far = i => Math.hypot(points[i].x - points[0].x, points[i].y - points[0].y);
+  return far(tip) < far(joint) * 1.05;
+}).length >= 3;
 
 // Hand still -> smooth a lot (no shaking). Hand moving -> smooth little (no lag).
 class SmoothNumber {
@@ -65,6 +75,7 @@ export class HandTracker {
   #size = 0;                   // palm length, smoothed
   #history = [];               // the last moments: { time, size, x, y }
   #held = null;                // the aim from just before the punch, while punching
+  #locked = null;              // the hand we follow: { x, y, side, time }
   #noise = 0.01;               // how much the size flickers by itself (dark room = more)
   #punched = null;             // after a hit: { time, biggest }, until the hand pulls back
   #x = new SmoothNumber();
@@ -157,7 +168,7 @@ export class HandTracker {
         try {
           const picture = await createImageBitmap(video, {
             resizeWidth: 640, resizeHeight: Math.round(640 * video.videoHeight / video.videoWidth) });
-          this.#worker?.postMessage({ picture, time }, [picture]);
+          this.#worker?.postMessage({ picture, time, near: this.#nearHand() }, [picture]);
         } catch { this.#busy = false; }
       }
       requestAnimationFrame(look);
@@ -165,7 +176,7 @@ export class HandTracker {
     look();
   }
 
-  #useAnswer({ points, time }) {
+  #useAnswer({ hands, time }) {
     this.#busy = false;
     const pictureTime = time / 1000;
     const dt = clamp(pictureTime - this.#pictureTime, 0.001, 0.2);
@@ -174,7 +185,42 @@ export class HandTracker {
       this.delay += (performance.now() - time - this.delay) * 0.1;
     }
     this.#pictureTime = pictureTime;
+    const points = this.pickHand(hands);
     if (points) this.useHand(points, dt);
+  }
+
+  #following() { return this.#locked && now() - this.#locked.time < WAIT_FOR_HAND; }
+
+  // The part of the picture around the hand we follow, with room to move and punch.
+  // The worker hides the rest. null = no hand picked yet, look everywhere.
+  #nearHand() {
+    if (!this.#following()) return null;
+    const { x, y, size } = this.#locked;
+    const wide = Math.max(0.2, 1.6 * size), high = Math.max(0.35, 2.6 * size);
+    return { left: Math.max(0, x - wide), right: Math.min(1, x + wide),
+             top: Math.max(0, y - high), bottom: Math.min(1, y + high) };
+  }
+
+  // Follow one hand only. The other hand, or someone else's, is ignored.
+  pickHand(hands) {
+    const time = now();
+    const seen = hands.map(({ points, side }) => ({
+      points, side, x: average(PALM.map(i => points[i].x)), y: average(PALM.map(i => points[i].y)) }));
+    let best = null;
+    if (this.#following()) {
+      // Still following a hand: take the one closest to where it just was.
+      const { x, y, side } = this.#locked;
+      const cost = hand => Math.hypot(hand.x - x, hand.y - y) + (hand.side === side ? 0 : 0.08);
+      best = seen.filter(hand => cost(hand) < SAME_HAND).sort((a, b) => cost(a) - cost(b))[0];
+    } else {
+      // Choosing a new hand: the closest one to the camera, and fists come first.
+      const score = hand => palmLength(hand.points, 16 / 9) * (isFist(hand.points) ? 2 : 1);
+      best = seen.sort((a, b) => score(b) - score(a))[0];
+    }
+    if (!best) return null;
+    this.#locked = { x: best.x, y: best.y, side: best.side, time,
+                     size: palmLength(best.points, 16 / 9) };
+    return best.points;
   }
 
   useHand(points, dt) {

@@ -1,5 +1,10 @@
 // hand-worker.js - finds the hand, in a background thread of its own.
 // The game keeps drawing smoothly even while a picture is being studied.
+//
+// Two finders share the work:
+//   chooser  - sees up to two hands, but is slower. Used only until a hand is picked.
+//   follower - fast, sees one hand. Everything away from the picked hand is painted
+//              black first, so it cannot jump to another hand.
 
 // MediaPipe tries to send a small usage log to Google. Only allow our own files.
 const realFetch = self.fetch;
@@ -9,12 +14,8 @@ self.fetch = (address, options) => {
   return realFetch(address, options);
 };
 
-let landmarker = null;
-let trySwitch = null;            // set while we are finding out which chip is faster
-let times = [];                  // how long the last pictures took, in milliseconds
-
-const SLOW = 45;                 // slower than this: see if the processor does better
-const WARM_UP = 10, SAMPLE = 20;
+let chooser = null, follower = null;
+let makeFollower = null;                 // set while we find out which chip is faster
 
 async function load(model) {
   const { HandLandmarker } = await import("./lib/vision_bundle.mjs");
@@ -22,41 +23,57 @@ async function load(model) {
     wasmLoaderPath: new URL("lib/vision_wasm_internal.js", location.href).href,
     wasmBinaryPath: new URL("lib/vision_wasm_internal.wasm", location.href).href,
   };
-  const make = delegate => HandLandmarker.createFromOptions(files, {
+  const make = (delegate, numHands) => HandLandmarker.createFromOptions(files, {
     baseOptions: { modelAssetBuffer: model.slice(), delegate },
     runningMode: "VIDEO",
-    numHands: 1,
+    numHands,
   });
+  chooser = await make("CPU", 2);
   try {
-    landmarker = await make("GPU");      // the graphics chip is usually fastest
-    trySwitch = () => make("CPU");
+    follower = await make("GPU", 1);     // the graphics chip is usually fastest
+    makeFollower = () => make("CPU", 1);
   } catch {
-    landmarker = await make("CPU");
+    follower = await make("CPU", 1);
   }
 }
 
-// On some laptops the graphics chip is slower than the processor. If tracking is
+// On some laptops the graphics chip is slower than the processor. If following is
 // slow, try the processor for a moment and keep whichever is quicker.
-let graphics = null, graphicsTime = 0;
+const SLOW = 45;                         // milliseconds for one picture
+const WARM_UP = 10, SAMPLE = 20;         // pictures to skip, pictures to measure
+let times = [], graphics = null, graphicsTime = 0;
+
 async function keepTheFaster(time) {
   times.push(time);
   if (times.length < WARM_UP + SAMPLE) return;
   const typical = times.slice(WARM_UP).sort((a, b) => a - b)[SAMPLE / 2];
   times = [];
   if (graphics) {                        // the processor has had its turn
-    const slower = typical < graphicsTime ? graphics : landmarker;
-    if (slower === landmarker) landmarker = graphics;
+    const slower = typical < graphicsTime ? graphics : follower;
+    if (slower === follower) follower = graphics;
     slower.close();
-    graphics = trySwitch = null;
+    graphics = makeFollower = null;
   } else if (typical > SLOW) {
     try {
-      const processor = await trySwitch();
-      graphics = landmarker;
+      const processor = await makeFollower();
+      graphics = follower;
       graphicsTime = typical;
-      landmarker = processor;
+      follower = processor;
       times = [];
-    } catch { trySwitch = null; }
-  } else trySwitch = null;               // fast enough: nothing to do
+    } catch { makeFollower = null; }
+  } else makeFollower = null;            // fast enough: nothing to do
+}
+
+// A copy of the picture that shows only the area around the picked hand.
+const paper = new OffscreenCanvas(1, 1), pen = paper.getContext("2d");
+function onlyNear(picture, { left, top, right, bottom }) {
+  const { width, height } = picture;
+  if (paper.width !== width || paper.height !== height) { paper.width = width; paper.height = height; }
+  pen.fillStyle = "black";
+  pen.fillRect(0, 0, width, height);
+  const x = left * width, y = top * height, w = (right - left) * width, h = (bottom - top) * height;
+  pen.drawImage(picture, x, y, w, h, x, y, w, h);
+  return paper;
 }
 
 self.onmessage = async ({ data }) => {
@@ -69,17 +86,21 @@ self.onmessage = async ({ data }) => {
     }
     return;
   }
-  const { picture, time } = data;
-  let points = null;
+  const { picture, time, near } = data;  // near = area around the picked hand, or null
+  let hands = [];
   const started = performance.now();
   try {
-    const result = landmarker.detectForVideo(picture, time);
-    points = result.landmarks[0] ?? null;            // places in the picture, 0 to 1
+    const result = near ? follower.detectForVideo(onlyNear(picture, near), time)
+                        : chooser.detectForVideo(picture, time);
+    hands = result.landmarks.map((points, i) => ({
+      points,                                                    // places in the picture, 0 to 1
+      side: result.handednesses[i]?.[0]?.categoryName ?? "",     // "Left" or "Right"
+    }));
   } catch (error) {
     console.warn(error);
   }
   picture.close();
   const took = performance.now() - started;
-  self.postMessage({ points, time });
-  if (trySwitch && points) await keepTheFaster(took);
+  self.postMessage({ hands, time });
+  if (makeFollower && near && hands.length) await keepTheFaster(took);
 };
