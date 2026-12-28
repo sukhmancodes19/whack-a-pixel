@@ -22,10 +22,11 @@ const COMBO_FOR_DOUBLE = 10;         // this many reds in a row = points x2
 // gap = seconds between groups, stay = how long pixels stay up (1 = normal),
 // group = how many pop up together. Every group has a red AND a green.
 const LEVELS = [
-  { gap: 1.15, stay: 1.00, group: [2, 2] },
-  { gap: 1.15, stay: 0.86, group: [2, 4] },
-  { gap: 1.15, stay: 0.74, group: [3, 5] },
+  { gap: 1.45, stay: 1.25, group: [2, 2] },
+  { gap: 1.40, stay: 1.10, group: [2, 3] },
+  { gap: 1.35, stay: 0.95, group: [3, 4] },
 ];
+const MORE_REDS = 0.7;                 // after the first two, this share of a group is red
 
 const COLUMNS = 4, ROWS = 3, CELL_WIDTH = 56, CELL_HEIGHT = 52;
 const BOARD_LEFT = 12, BOARD_TOP = 12;
@@ -47,11 +48,12 @@ const ACCURACY_BONUS = [[90, 50], [75, 25]];   // [accuracy in %, points], best 
 
 const KINDS = {
   red: { points: 5, life: 1.7, color: RED },         // hit these
-  green: { points: -15, life: 1.8, color: GREEN },   // do not hit these
+  green: { points: -10, life: 1.8, color: GREEN },   // do not hit these
   bonus: { points: 20, life: 1.4, color: GOLD },     // rare and quick; missing it costs nothing
 };
 
 // ------------------------------------------------------------ helpers
+const calm = matchMedia("(prefers-reduced-motion: reduce)");   // the player asked for less movement
 const canvas = document.getElementById("screen");
 let ctx = canvas.getContext("2d");
 const random = (low, high) => low + Math.random() * (high - low);
@@ -186,7 +188,9 @@ const cellBox = (column, row) => ({
   bottom: BOARD_TOP + (row + 1) * CELL_HEIGHT,
 });
 
+// Colour is never the only sign: green has a cross, gold has a star, red is plain.
 function drawBlock(color, x, bottom, height = 30, flash = false, star = false) {
+  const cross = color === GREEN && !flash;
   const left = x - 15, top = bottom - height;
   if (flash) color = WHITE;
   fill(INK, left - 2, top - 2, 34, height + 2);
@@ -194,8 +198,13 @@ function drawBlock(color, x, bottom, height = 30, flash = false, star = false) {
   fill(shade(color, 0.62), left + 26, top + 6, 4, height - 6);
   fill(shade(color, 1.35), left, top, 30, 6);
   if (height >= 20) {
-    fill(WHITE, left + 4, top + 9, 4, 4);
-    fill(WHITE, left + 4, top + 15, 4, 2);
+    if (!cross) {
+      fill(WHITE, left + 4, top + 9, 4, 4);
+      fill(WHITE, left + 4, top + 15, 4, 2);
+    }
+    if (cross) {
+      for (let i = -3; i <= 3; i++) for (const j of [i, -i]) fill(INK, x - 3 + i * 3, top + 17 + j * 3, 4, 4);
+    }
     if (star) {                        // the bonus pixel has a white star
       const y = top + 18;
       for (const [dx, dy, w, h] of [[-1, -8, 3, 16], [-8, -1, 17, 3], [-4, -4, 9, 9]]) fill(WHITE, x + dx, y + dy, w, h);
@@ -500,7 +509,7 @@ class Game {
 
   popUpGroup({ group: [smallest, largest], stay }) {
     const kinds = ["red", "green"];
-    for (let i = randomInt(smallest, largest); i > 2; i--) kinds.push(pick(["red", "green"]));
+    for (let i = randomInt(smallest, largest); i > 2; i--) kinds.push(Math.random() < MORE_REDS ? "red" : "green");
     if (Math.random() < 0.5) kinds.reverse();
     for (const kind of kinds) this.popUp(kind, stay);
   }
@@ -580,7 +589,7 @@ class Game {
   // ---- drawing
   draw() {
     ctx.save();
-    if (this.shake > 0) ctx.translate(randomInt(-3, 3), randomInt(-2, 2));
+    if (this.shake > 0 && !calm.matches) ctx.translate(randomInt(-3, 3), randomInt(-2, 2));
     const onBoard = this.state === "countdown" || this.state === "playing";
     if (onBoard) ctx.drawImage(boardPicture, 0, 0);
     else {
@@ -722,7 +731,7 @@ class Game {
   drawTitle() {
     drawText("WHACK-A", MIDDLE, 10, WHITE, 3, POSTER);
     drawText("PIXEL", MIDDLE, 29, GOLD, 7, POSTER);
-    for (const [color, label, x] of [[RED, "+5", 36], [GREEN, "-15", 102], [GOLD, "+20", 178]]) {
+    for (const [color, label, x] of [[RED, "+5", 36], [GREEN, "-10", 102], [GOLD, "+20", 178]]) {
       drawBlock(color, x, 108, 30, false, color === GOLD);
       drawText(label, x + 21, 90, WHITE, 2, { shadow: true });
     }
@@ -840,7 +849,6 @@ help.addEventListener("click", event => {        // a click outside the box clos
 });
 help.showModal();
 
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
 function drawLesson(seconds) {                   // the moving finger in the box
   const old = ctx;
   ctx = lesson.getContext("2d");

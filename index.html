@@ -66,8 +66,8 @@ aside b:first-child { display: block; margin-bottom: 4px; font: 700 24px/1.1 "Pi
 <canvas id="screen" width="320" height="180" role="img"
         aria-label="Whack-a-Pixel game board: hit the red blocks and avoid the green ones"></canvas>
 <aside>
-  <svg class="block" viewBox="0 0 20 20" aria-hidden="true"><path fill="#101c26" d="M0 0h20v20H0z"/><path fill="#70e860" d="M2 2h16v16H2z"/><path fill="#a4ff94" d="M2 2h16v3H2z"/><path fill="#458f3b" d="M15 5h3v13h-3z"/><path stroke="#e82834" stroke-width="3" d="M4 4l12 12M16 4L4 16"/></svg>
-  <p><b>Go around green!</b> Even passing over it counts: <b>−15 points</b> and your combo is gone.</p>
+  <svg class="block" viewBox="0 0 20 20" aria-hidden="true"><path fill="#101c26" d="M0 0h20v20H0z"/><path fill="#70e860" d="M2 2h16v16H2z"/><path fill="#a4ff94" d="M2 2h16v3H2z"/><path fill="#458f3b" d="M15 5h3v13h-3z"/><path stroke="#101c26" stroke-width="3" d="M5 7l9 9M14 7l-9 9"/></svg>
+  <p><b>Go around green ✕</b> Even passing over it counts: <b>−10 points</b> and your combo is gone.</p>
 </aside>
 </div>
 <div class="controls">
@@ -95,8 +95,8 @@ aside b:first-child { display: block; margin-bottom: 4px; font: 700 24px/1.1 "Pi
       <li><strong>Move your finger</strong> onto a red block. That's the hit.</li>
     </ol>
     <ul>
-      <li><strong>Red block:</strong> hit it, +5 points. Quick hits earn up to 3 more.</li>
-      <li class="warn"><strong>Green block:</strong> don't touch it, −15 points and your combo is gone. <strong>Even passing over it counts</strong>, so go around it.</li>
+      <li><strong>Plain red block:</strong> hit it, +5 points. Quick hits earn up to 3 more.</li>
+      <li class="warn"><strong>Green block with a cross ✕:</strong> don't touch it, −10 points and your combo is gone. <strong>Even passing over it counts</strong>, so go around it.</li>
       <li><strong>Gold star block:</strong> a rare bonus, +20 points. It leaves quickly, and missing it costs nothing.</li>
       <li><strong>Missed a red:</strong> −3 points. <strong>10 reds in a row:</strong> double points.</li>
       <li><strong>Prizes:</strong> Bronze Cup at 200, Silver Cup at 400, Gold Crown at 600. You have 60 seconds.</li>
