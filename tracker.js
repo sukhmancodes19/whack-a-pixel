@@ -4,19 +4,20 @@
 
 const HAND_LOST_AFTER = 0.25;  // seconds without a hand before we say "no hand"
 
-// The palm only has to move inside this middle part of the camera picture to
-// cover the whole board, so your arm never has to leave the camera's view.
-// Smaller box = less arm movement, but a more sensitive hammer.
-const REACH = { left: 0.25, top: 0.30, right: 0.75, bottom: 0.72 };
+// The reach box is the part of the camera picture that covers the whole board.
+// It fits itself to each player (see fitReach), measured in palm lengths, so it
+// feels the same whether you sit close or stand far away.
+const REACH_WIDE = 3.0, REACH_HIGH = 2.2;
+const SMALLEST_REACH = 0.16;   // any smaller and camera noise would shake the hammer
 
 const STEADY = 0.8;            // how much we follow a hand that is nearly still
 const QUICK = 9;               // how much extra we follow a hand that moves fast
 
 // Fist: how far the fingertips are from the wrist, compared with the middle joints.
-// About 1.3 for an open hand and 0.8 for a fist. Two different limits, so a hand
-// that is half closed cannot flicker and hit twice.
-const FIST_BELOW = 1.0;
-const OPEN_ABOVE = 1.12;
+// It is compared with this player's own open hand (usually about 1.3). Two different
+// limits, so a hand that is half closed cannot flicker and hit twice.
+const FIST_BELOW = 0.77;
+const OPEN_ABOVE = 0.86;
 const AIM_MEMORY = 0.2;        // closing the hand moves it, so use the aim from before
 
 const MODEL_BYTES = 7819105;
@@ -26,6 +27,13 @@ const FINGERS = [[8, 6], [12, 10], [16, 14], [20, 18]];      // [tip, middle joi
 const now = () => performance.now() / 1000;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const average = list => list.reduce((sum, n) => sum + n, 0) / list.length;
+
+// Length of the palm in the picture. Two measurements, because a tilted hand
+// makes one of them look short. aspect = picture width / height.
+function palmLength(points, aspect) {
+  const length = (a, b) => Math.hypot((points[a].x - points[b].x) * aspect, points[a].y - points[b].y);
+  return Math.max(length(0, 9), length(5, 17) * 1.3);        // 1 = full picture height
+}
 
 export function openness(points) {
   const fromWrist = p => Math.hypot(p.x - points[0].x, p.y - points[0].y, p.z - points[0].z);
@@ -57,6 +65,9 @@ export class HandTracker {
   fist = false;
   palm = null;                 // palm in the camera picture (0 to 1), for the preview
   video = document.createElement("video");
+  reach = null;                // the reach box: { left, top, w, h }, each from 0 to 1
+  #size = 0;                   // palm length, smoothed
+  #openLevel = 1.3;            // how open this player's open hand looks
   #x = new SmoothNumber();
   #y = new SmoothNumber();
   #lastSeen = -9;
@@ -170,18 +181,22 @@ export class HandTracker {
 
   useHand(points, points3d, dt) {
     const isNewHand = !this.handVisible();
-    if (isNewHand) { this.#x.reset(); this.#y.reset(); this.#openAim = null; }
+    if (isNewHand) { this.#x.reset(); this.#y.reset(); this.#openAim = null; this.#size = 0; }
 
     // The middle of the palm stays still when the fingers close, a fingertip does not.
     const x = 1 - average(PALM.map(i => points[i].x));       // 1 - x: like a mirror
     const y = average(PALM.map(i => points[i].y));
-    this.#x.update((x - REACH.left) / (REACH.right - REACH.left), dt);
-    this.#y.update((y - REACH.top) / (REACH.bottom - REACH.top), dt);
+    this.#fitReach(points, x, y, dt);
+    this.#x.update((x - this.reach.left) / this.reach.w, dt);
+    this.#y.update((y - this.reach.top) / this.reach.h, dt);
     this.palm = { x, y };
     const time = now();
     this.#lastSeen = time;
 
-    const open = openness(points3d);
+    const looks = openness(points3d);
+    this.#openLevel = clamp(looks > this.#openLevel ? this.#openLevel + (looks - this.#openLevel) * 0.1
+                                                    : this.#openLevel - 0.02 * dt, 1.15, 1.5);
+    const open = looks / this.#openLevel;                    // 1 = this player's open hand
     const aim = this.aim();
     if (open > OPEN_ABOVE) this.#openAim = { ...aim, time };
     if (isNewHand) this.fist = open < FIST_BELOW;            // arriving as a fist: no hit
@@ -190,6 +205,29 @@ export class HandTracker {
       const before = this.#openAim;
       this.#hit = before && time - before.time < AIM_MEMORY ? before : aim;
     } else if (this.fist && open > OPEN_ABOVE) this.fist = false;
+  }
+
+  // Fit the reach box to this player, on every picture:
+  // 1. Size: a hand far away looks small, so its box is small too.
+  // 2. Place: if the hand goes past an edge, the box slides along with it. So it
+  //    does not matter where you sit, how tall you are or how the screen is tilted.
+  // 3. Limit: the box never goes where the hand would leave the camera's view.
+  #fitReach(points, x, y, dt) {
+    const aspect = (this.video.videoWidth || 16) / (this.video.videoHeight || 9);
+    const size = palmLength(points, aspect);
+    this.#size = this.#size ? this.#size + (size - this.#size) * (1 - Math.exp(-2 * dt)) : size;
+    const sideX = Math.min(0.3, 0.75 * this.#size / aspect);               // half a hand
+    const above = Math.min(0.4, 1.35 * this.#size), below = Math.min(0.2, 0.55 * this.#size);
+    const w = clamp(REACH_WIDE * this.#size / aspect, SMALLEST_REACH, 1 - 2 * sideX);
+    const h = clamp(REACH_HIGH * this.#size, SMALLEST_REACH, 1 - above - below);
+
+    const old = this.reach ?? { left: 0.5 - w / 2, top: 0.55 - h / 2, w, h };
+    // Resize around the hand, so that changing the size never moves the hammer.
+    let left = x - clamp((x - old.left) / old.w, 0, 1) * w;
+    let top = y - clamp((y - old.top) / old.h, 0, 1) * h;
+    left = clamp(left, sideX, 1 - sideX - w);
+    top = clamp(top, above, 1 - below - h);
+    this.reach = { left, top, w, h };
   }
 
   handVisible() {
