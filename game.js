@@ -8,10 +8,9 @@ const WIDTH = 320, HEIGHT = 180;     // drawn tiny, then enlarged = pixel look
 const BOARD_WIDTH = 248;             // board on the left, score panel on the right
 const ROUND_SECONDS = 60;
 const HOLD_TO_START = 0.9;           // resting the hammer on START also works
-const TOUCH_RED = 0.05;                // near the edge of a tile: stay this long. Further in: at once
+const TOUCH = 0.05;                    // near the edge of a tile: stay this long. Further in: at once
 const WELL_INSIDE = 6;                 // dots from the edge that count as "further in"
 const REMEMBER = 0.2;                  // seconds a touch is remembered while the hammer is busy
-const TOUCH_GREEN = 0.30;              // longer for a green, so passing over one is safe
 const REST = 0.1;                      // seconds after a hit before the next: one at a time
 const CAMERA_DELAY = 0.15;             // seconds added to each block when playing by camera
 const TILE_GAP = 3;                  // empty space around each hole, on every side
@@ -392,8 +391,7 @@ class Game {
       const up = pixel.squash === null && pixel.howFarUp() > 0.15;
       const on = up && this.finger && this.isOn(pixel, this.finger, 0);
       pixel.touched = on ? pixel.touched + dt : 0;
-      const wanted = pixel.kind === "green" ? pixel.touched >= TOUCH_GREEN
-        : pixel.touched >= TOUCH_RED || up && path.some(spot => this.isOn(pixel, spot, WELL_INSIDE));
+      const wanted = pixel.touched >= TOUCH || up && path.some(spot => this.isOn(pixel, spot, WELL_INSIDE));
       pixel.remembered = wanted ? REMEMBER : pixel.remembered - dt;
     }
     if (this.rest > 0) return;
@@ -418,10 +416,9 @@ class Game {
     return path;
   }
 
-  // Reds count anywhere on their tile. Greens only count on the block itself.
+  // Red, green and gold all follow the same rule: anywhere on the tile counts.
   isOn(pixel, { x, y }, inside) {
-    const { left, top, bottom, centerX } = pixel.box;
-    if (pixel.kind === "green") return Math.abs(x - centerX) < 15 && y > bottom - 38 && y < bottom - 8;
+    const { left, top, bottom } = pixel.box;
     return x > left + inside && x < left + CELL_WIDTH - inside && y > top + inside && y < bottom - inside;
   }
 
