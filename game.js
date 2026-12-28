@@ -8,9 +8,12 @@ const WIDTH = 320, HEIGHT = 180;     // drawn tiny, then enlarged = pixel look
 const BOARD_WIDTH = 248;             // board on the left, score panel on the right
 const ROUND_SECONDS = 60;
 const HOLD_TO_START = 0.9;           // resting the hammer on START also works
-const TOUCH_RED = 0.05;                // seconds on a red (or bonus) before it is hit
+const TOUCH_RED = 0.05;                // near the edge of a tile: stay this long. Further in: at once
+const WELL_INSIDE = 6;                 // dots from the edge that count as "further in"
+const REMEMBER = 0.2;                  // seconds a touch is remembered while the hammer is busy
 const TOUCH_GREEN = 0.30;              // longer for a green, so passing over one is safe
-const REST = 0.18;                     // seconds after a hit before the next: one at a time
+const REST = 0.1;                      // seconds after a hit before the next: one at a time
+const CAMERA_DELAY = 0.15;             // seconds added to each block when playing by camera
 const TILE_GAP = 3;                  // empty space around each hole, on every side
 const BONUS_EVERY = [8, 12];         // seconds between bonus pixels (shortest, longest)
 const MISS_PENALTY = 3;
@@ -203,6 +206,7 @@ function drawBlock(color, x, bottom, height = 30, flash = false, star = false) {
 
 class Pixel {
   age = 0;
+  remembered = 0;
   touched = 0;                         // seconds the finger has been on it
   squash = null;                       // counts down after being hit
 
@@ -276,6 +280,8 @@ class Game {
   swing = 0;
   swingSpot = null;
   rest = 0;
+  lastFinger = null;
+  exact = null;
   hold = 0;
   bits = [];
   popups = [];
@@ -339,6 +345,10 @@ class Game {
     const spot = this.tracker.aim();
     if (!spot) { this.finger = null; return; }
     const target = { x: spot.x * BOARD_WIDTH, y: spot.y * HEIGHT };
+    // The hammer glides, so it can turn back before the end of a quick flick.
+    // Also keep the exact place the camera saw, and count that as touched.
+    const { seen } = this.tracker;
+    this.exact = seen ? { x: seen.x * BOARD_WIDTH, y: seen.y * HEIGHT } : target;
     if (!this.finger) { this.finger = target; return; }
     const glide = 1 - Math.exp(-dt * 60);   // glide between camera pictures
     this.finger = { x: this.finger.x + (target.x - this.finger.x) * glide,
@@ -373,14 +383,22 @@ class Game {
     if (this.hold > HOLD_TO_START) { this.hold = 0; this.press(); }
   }
 
-  // Which block is the finger touching? Only one can be hit at a time.
+  // Which block is the finger touching? Only one can be hit at a time, but a touch
+  // that comes while the hammer is still busy is remembered, not lost.
   updateTouch(dt) {
     this.rest = Math.max(0, this.rest - dt);
+    const path = this.fingerPath();
     for (const pixel of this.pixels) {
-      pixel.touched = this.isTouching(pixel) ? pixel.touched + dt : 0;
+      const up = pixel.squash === null && pixel.howFarUp() > 0.15;
+      const on = up && this.finger && this.isOn(pixel, this.finger, 0);
+      pixel.touched = on ? pixel.touched + dt : 0;
+      const wanted = pixel.kind === "green" ? pixel.touched >= TOUCH_GREEN
+        : pixel.touched >= TOUCH_RED || up && path.some(spot => this.isOn(pixel, spot, WELL_INSIDE));
+      pixel.remembered = wanted ? REMEMBER : pixel.remembered - dt;
     }
     if (this.rest > 0) return;
-    const hit = this.pixels.find(p => p.touched >= (p.kind === "green" ? TOUCH_GREEN : TOUCH_RED));
+    const hit = this.pixels.filter(p => p.remembered > 0 && p.squash === null)
+      .sort((a, b) => b.touched - a.touched)[0];             // the one under the finger first
     if (!hit) return;
     this.rest = REST;
     this.swing = 0.14;
@@ -388,12 +406,23 @@ class Game {
     this.whack(hit);
   }
 
+  // Every spot the finger passed since the last frame, so a quick flick is not missed.
+  fingerPath() {
+    const to = this.finger, from = this.lastFinger ?? to;
+    this.lastFinger = to;
+    if (!to) return [];
+    const steps = Math.floor(Math.hypot(to.x - from.x, to.y - from.y) / 4) + 1;
+    const path = Array.from({ length: steps }, (_, i) => ({
+      x: from.x + (to.x - from.x) * (i + 1) / steps, y: from.y + (to.y - from.y) * (i + 1) / steps }));
+    if (this.tracker && this.exact) path.push(this.exact);
+    return path;
+  }
+
   // Reds count anywhere on their tile. Greens only count on the block itself.
-  isTouching(pixel) {
-    if (!this.finger || pixel.squash !== null || pixel.howFarUp() < 0.4) return false;
-    const { x, y } = this.finger, { left, top, bottom, centerX } = pixel.box;
+  isOn(pixel, { x, y }, inside) {
+    const { left, top, bottom, centerX } = pixel.box;
     if (pixel.kind === "green") return Math.abs(x - centerX) < 15 && y > bottom - 38 && y < bottom - 8;
-    return x > left + TILE_GAP && x < left + CELL_WIDTH - TILE_GAP && y > top + TILE_GAP && y < bottom - TILE_GAP;
+    return x > left + inside && x < left + CELL_WIDTH - inside && y > top + inside && y < bottom - inside;
   }
 
   // The hole nearest to a spot, so aiming a little outside the board still works.
@@ -496,7 +525,9 @@ class Game {
     const least = Math.min(...free.map(crowd));
     const [column, row] = pick(free.filter(hole => crowd(hole) === least));
     this.lastCell = column + "," + row;
-    this.pixels.push(new Pixel(kind, column, row, stay));
+    const pixel = new Pixel(kind, column, row, stay);
+    if (this.tracker) pixel.life += CAMERA_DELAY;            // your hand arrives a little late
+    this.pixels.push(pixel);
   }
 
   finish() {

@@ -67,6 +67,7 @@ export class HandTracker {
   cameraFps = 0;               // pictures per second that the camera really gives
   took = 0;                    // milliseconds to find the hand in one picture
   chip = "";
+  seen = null;                 // exactly where the camera saw the fingertip, on the board (0 to 1)
   tip = null;                  // fingertip in the camera picture (0 to 1), for the preview
   video = document.createElement("video");
   reach = null;                // the reach box: { left, top, w, h }, each from 0 to 1
@@ -293,6 +294,8 @@ export class HandTracker {
     const aspect = (this.video.videoWidth || 16) / (this.video.videoHeight || 9);
     const size = palmLength(points, aspect);
     this.#fitReach(size, aspect, x, y, dt);
+    this.seen = { x: clamp((x - this.reach.left) / this.reach.w, 0, 1),
+                  y: clamp((y - this.reach.top) / this.reach.h, 0, 1) };
     this.#x.update((x - this.reach.left) / this.reach.w, dt);
     this.#y.update((y - this.reach.top) / this.reach.h, dt);
   }
