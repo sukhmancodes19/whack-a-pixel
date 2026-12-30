@@ -775,7 +775,8 @@ class Game {
       return;
     }
     const tip = !this.tracker ? "PRESS START TO TURN ON YOUR CAMERA"
-      : this.tracker.ready ? "KEEP YOUR FINGER ON START TO PLAY" : this.tracker.status;
+      : !this.tracker.ready ? this.tracker.status
+      : this.tracker.advice() || "KEEP THE WHITE DOT ON START TO PLAY";
     drawText(tip, MIDDLE, 156, WHITE, 1, POSTER);
     drawText(AIM_RULE, MIDDLE, 168, GOLD, 1, POSTER);
   }

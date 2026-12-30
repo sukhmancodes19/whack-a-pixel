@@ -8,6 +8,8 @@ const HAND_LOST_AFTER = 0.6;   // seconds without a hand before we say "no hand"
 // It fits itself to each player (see fitReach), measured in palm lengths, so it
 // feels the same whether you sit close or stand far away.
 const REACH_WIDE = 4.2, REACH_HIGH = 2.9;
+const SETTLE_TIME = 0.8;       // seconds the box takes to settle around a hand that has just arrived
+const NEW_PLAYER = 3;          // seconds without a hand before the box settles again
 const SMALLEST_REACH = 0.25;   // any smaller and camera noise would shake the hammer
 
 // How the hammer follows the hand (tuned against simulated natural hand movements)
@@ -137,6 +139,7 @@ export class HandTracker {
   #x = new HandMotion();
   #y = new HandMotion();
   #lastSeen = -9;
+  #firstSeen = -9;             // when this player's hand arrived
   #pictureTime = 0;
   #worker = null;
   #busy = false;
@@ -364,6 +367,7 @@ export class HandTracker {
     const x = 1 - points[FINGERTIP].x;                       // 1 - x: like a mirror
     const y = points[FINGERTIP].y;
     this.tip = { x, y };
+    if (!this.reach || now() - this.#lastSeen > NEW_PLAYER) this.#firstSeen = now();
     this.#lastSeen = now();
     // Seconds since we last saw this hand, also counting pictures without it.
     dt = clamp(this.#pictureTime - this.#handTime, 0.001, 0.6);
@@ -380,25 +384,33 @@ export class HandTracker {
   }
 
   // Fit the reach box to this player, on every picture:
-  // 1. Size: a hand far away looks small, so its box is small too.
-  // 2. Place: if the hand goes past an edge, the box slides along with it. So it
-  //    does not matter where you sit, how tall you are or how the screen is tilted.
-  // 3. Limit: the box never goes where the hand would leave the camera's view.
+  // 1. Start: for the first moment, the box settles around the finger.
+  // 2. Size: a hand far away looks small, so its box is small too.
+  // 3. Place: if the finger goes past an edge, the box slides along with it. So the
+  //    finger is always inside, however you sit and however the screen is tilted.
+  // 4. Limit: by itself, the box never grows to where the hand would leave the picture.
   #fitReach(size, aspect, x, y, dt) {
-    this.#size = this.#size ? this.#size + (size - this.#size) * (1 - Math.exp(-0.7 * dt)) : size;
+    const settling = now() - this.#firstSeen < SETTLE_TIME;
+    const speed = settling ? 6 : 0.7;
+    this.#size = this.#size ? this.#size + (size - this.#size) * (1 - Math.exp(-speed * dt)) : size;
     const sideX = Math.min(0.3, 0.75 * this.#size / aspect);               // half a hand
     // Above the fingertip there is nothing; below it is the rest of the hand.
     const above = 0.05, below = Math.min(0.42, 1.5 * this.#size);
     const w = clamp(REACH_WIDE * this.#size / aspect, SMALLEST_REACH, 1 - 2 * sideX);
     const h = clamp(REACH_HIGH * this.#size, SMALLEST_REACH, 1 - above - below);
 
-    const old = this.reach ?? { left: 0.5 - w / 2, top: 0.42 - h / 2, w, h };
-    // Resize around the hand, so that changing the size never moves the hammer.
-    let left = x - clamp((x - old.left) / old.w, 0, 1) * w;
-    let top = y - clamp((y - old.top) / old.h, 0, 1) * h;
-    left = clamp(left, sideX, 1 - sideX - w);
-    top = clamp(top, above, 1 - below - h);
-    this.reach = { left, top, w, h };
+    const old = settling || !this.reach ? { left: x - w / 2, top: y - h / 2, w, h } : this.reach;
+    // One direction at a time: from = the old start of the box, long = its old length.
+    const place = (at, from, long, newLong, first, last) => {
+      // Resize around the finger, so that changing the size never moves the hammer.
+      let start = at - clamp((at - from) / long, 0, 1) * newLong;
+      // Where the finger has already been is fine too, even outside the limits.
+      if (!settling) { first = Math.min(first, from); last = Math.max(last, from + long); }
+      start = clamp(start, first, Math.max(first, last - newLong));
+      return clamp(clamp(start, at - newLong, at), 0, 1 - newLong);        // the finger is always inside
+    };
+    this.reach = { left: place(x, old.left, old.w, w, sideX, 1 - sideX),
+                   top: place(y, old.top, old.h, h, above, 1 - below), w, h };
   }
 
   handVisible() {
