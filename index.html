@@ -75,13 +75,13 @@ aside b:first-child { display: block; margin-bottom: 4px; font: 700 24px/1.1 "Pi
 </div>
 <aside>
   <svg class="block" viewBox="0 0 20 20" aria-hidden="true"><path fill="#101c26" d="M0 0h20v20H0z"/><path fill="#70e860" d="M2 2h16v16H2z"/><path fill="#a4ff94" d="M2 2h16v3H2z"/><path fill="#458f3b" d="M15 5h3v13h-3z"/><path stroke="#101c26" stroke-width="3" d="M5 7l9 9M14 7l-9 9"/></svg>
-  <p><b>Don't stop on green ✕</b> Stopping on it costs <b>−10 points</b> and your combo. Moving quickly past is fine.</p>
+  <p><b>Don't stop on green ✕</b> Stopping the white dot on it costs <b>−10 points</b> and your combo. Moving quickly past is fine.</p>
 </aside>
 </div>
 <div class="controls">
   <button id="camera" type="button">Turn on camera</button>
   <button id="open-help" class="plain" type="button">How to play</button>
-  <p id="message" role="status">Stop your finger on a red block to hit it. 300 points wins.</p>
+  <p id="message" role="status">Put the white dot on a red block to hit it. 300 points wins.</p>
 </div>
 <p class="small" id="speed" style="max-width:none"></p>
 <p class="small">The camera picture stays on your device. It is never saved or sent.</p>
@@ -94,17 +94,17 @@ aside b:first-child { display: block; margin-bottom: 4px; font: 700 24px/1.1 "Pi
   </div>
   <div class="inside">
     <div class="show">
-      <canvas id="lesson" width="160" height="96" role="img" aria-label="A pointing finger stops on a red block for a moment and hits it"></canvas>
-      <p><strong>Point and stop.</strong> Hold up one finger. Move it onto a red block and <strong>stop there for a tiny moment</strong>. That is a hit. No clicking and no pushing.</p>
+      <canvas id="lesson" width="160" height="96" role="img" aria-label="The white dot on the hammer lands on a red block and hits it"></canvas>
+      <p><strong>Point and stop.</strong> Hold up one finger. The hammer follows it. Put the <strong>white dot on the hammer</strong> on a red block for a tiny moment. That is a hit. No clicking and no pushing.</p>
     </div>
     <ol>
       <li>Sit about an arm's length from the camera and <strong>point with one finger</strong>. Keep your other hand down.</li>
       <li>Look at the small camera picture. Keep your fingertip <strong>inside the gold frame</strong>.</li>
-      <li>Move onto a red block and <strong>stop for a tiny moment</strong>. That's the hit.</li>
+      <li>The <strong>white dot on the hammer</strong> must be on the block to hit it.</li>
     </ol>
     <ul>
       <li><strong>Plain red block:</strong> hit it, +5 points. Quick hits earn up to 3 more.</li>
-      <li class="warn"><strong>Green block with a cross ✕:</strong> <strong>don't stop on it</strong>, −10 points and your combo is gone. Moving quickly past it is fine.</li>
+      <li class="warn"><strong>Green block with a cross ✕:</strong> <strong>don't stop the white dot on it</strong>, −10 points and your combo is gone. Moving quickly past it is fine.</li>
       <li><strong>Gold star block:</strong> a rare bonus, +20 points. Missing it costs nothing.</li>
       <li><strong>Missed a red:</strong> −3 points. <strong>10 reds in a row:</strong> double points.</li>
       <li><strong>Goal:</strong> reach 300 points in 60 seconds and you are the <strong>winner</strong>.</li>

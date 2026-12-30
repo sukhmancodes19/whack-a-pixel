@@ -8,10 +8,10 @@ const WIDTH = 320, HEIGHT = 180;     // drawn tiny, then enlarged = pixel look
 const BOARD_WIDTH = 248;             // board on the left, score panel on the right
 const ROUND_SECONDS = 60;
 const HOLD_TO_START = 0.9;           // resting the hammer on START also works
-const STAY = 0.07;                     // seconds the finger must stay on a block to hit it (all colours)
-const STAY_WITHIN = 21;                // dots it may move meanwhile: more than this is only passing over
+const STAY = 0.04;                     // seconds the finger must stay on a block to hit it (all colours)
+const STAY_WITHIN = 14;                // dots it may move meanwhile: more than this is only passing over
 const REMEMBER = 0.1;                  // seconds a touch is remembered while the hammer is busy
-const HIT_MARGIN = 4;                  // dots around a block that still count. The gap between blocks does not
+const HIT_MARGIN = 8;                  // dots around a block that still count. The gap between blocks does not
 const REST = 0.1;                      // seconds after a hit before the next: one at a time
 const CAMERA_DELAY = 0.15;             // seconds added to each block when playing by camera
 const TILE_GAP = 3;                  // empty space around each hole, on every side
@@ -40,6 +40,7 @@ const WHITE = [255, 248, 232], CORAL = [255, 100, 78], PINK = [255, 146, 178];
 const BLUE = [70, 110, 240], GOLD = [255, 212, 58], WOOD = [176, 108, 58];
 const RED = [232, 40, 52], GREEN = [112, 232, 96];
 
+const AIM_RULE = "PUT THE WHITE DOT ON RED TO HIT IT";
 const GOAL = 300;                      // reach this score and you win: the round ends there
 
 const KINDS = {
@@ -399,6 +400,8 @@ class Game {
   updateTouch(dt) {
     this.rest = Math.max(0, this.rest - dt);
     const spot = this.touchSpot();
+    // A slow camera sends fewer pictures. One picture alone never counts as a stay.
+    const stay = Math.max(STAY, Math.min(0.1, 1.2 / (this.tracker?.fps || 30)));
     for (const pixel of this.pixels) {
       const up = pixel.squash === null && pixel.howFarUp() > 0.15;
       const on = up && spot && this.isOn(pixel, spot);
@@ -408,7 +411,7 @@ class Game {
         pixel.touched = 0;
         pixel.stayedAt = on ? { ...spot } : null;
       }
-      pixel.remembered = pixel.touched >= STAY - 0.001 ? REMEMBER : pixel.remembered - dt;
+      pixel.remembered = pixel.touched >= stay - 0.001 ? REMEMBER : pixel.remembered - dt;
     }
     if (this.rest > 0) return;
     const hit = this.pixels.filter(p => p.remembered > 0 && p.squash === null)
@@ -635,7 +638,9 @@ class Game {
     if (this.state === "title") this.drawTitle();
     else if (this.state === "over") this.drawOver();
     else if (this.state === "countdown") {
-      drawText(String(Math.max(1, Math.ceil(this.countdown))), MIDDLE, 64, WHITE, 10, POSTER);
+      drawText(String(Math.max(1, Math.ceil(this.countdown))), MIDDLE, 50, WHITE, 10, POSTER);
+      fill(INK, 0, 140, BOARD_WIDTH, 18);
+      drawText(AIM_RULE, MIDDLE, 146, GOLD, 1, { center: true });
     } else if (this.state === "playing") {
       const advice = this.tracker?.advice();
       if (advice) {
@@ -770,7 +775,8 @@ class Game {
     }
     const tip = !this.tracker ? "PRESS START TO TURN ON YOUR CAMERA"
       : this.tracker.ready ? "KEEP YOUR FINGER ON START TO PLAY" : this.tracker.status;
-    drawText(tip, MIDDLE, 158, WHITE, 1, POSTER);
+    drawText(tip, MIDDLE, 156, WHITE, 1, POSTER);
+    drawText(AIM_RULE, MIDDLE, 168, GOLD, 1, POSTER);
   }
 
   drawOver() {
@@ -841,7 +847,7 @@ async function turnOnCamera() {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error("No camera support"), { name: "NoCamera" });
     await tracker.start();
     cameraButton.textContent = "Turn camera off";
-    message.textContent = "Point with one finger and stop on a red block for a tiny moment to hit it.";
+    message.textContent = "Point with one finger. Put the white dot on a red block to hit it.";
   } catch (error) {
     console.error(error);
     tracker.stop();
@@ -895,7 +901,8 @@ function drawLesson(seconds) {                   // the moving finger in the box
   fill(HOLE, 84, 64, 40, 12);
   drawBlock(RED, 104, 76, hit ? 9 : 30);
   if (hit) drawText("+5", 104, 34, WHITE, 2, POSTER);
-  drawPointer(30 + 72 * reach, 66 + 8 * reach, 2);
+  const { picture, x, y } = hit ? hammerDown : hammerUp;       // the white dot lands on the block
+  ctx.drawImage(picture, Math.round(36 + 68 * reach) - x, Math.round(40 + 18 * reach) - y);
   ctx = old;
 }
 
