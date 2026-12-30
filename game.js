@@ -8,8 +8,8 @@ const WIDTH = 320, HEIGHT = 180;     // drawn tiny, then enlarged = pixel look
 const BOARD_WIDTH = 248;             // board on the left, score panel on the right
 const ROUND_SECONDS = 60;
 const HOLD_TO_START = 0.9;           // resting the hammer on START also works
-const TOUCH = 0.05;                    // near the edge of a tile: stay this long. Further in: at once
-const WELL_INSIDE = 6;                 // dots from the edge that count as "further in"
+const STAY = 0.07;                     // seconds the finger must stay on a block to hit it (all colours)
+const STAY_WITHIN = 21;                // dots it may move meanwhile: more than this is only passing over
 const REMEMBER = 0.2;                  // seconds a touch is remembered while the hammer is busy
 const REST = 0.1;                      // seconds after a hit before the next: one at a time
 const CAMERA_DELAY = 0.15;             // seconds added to each block when playing by camera
@@ -288,7 +288,7 @@ class Game {
   swing = 0;
   swingSpot = null;
   rest = 0;
-  lastFinger = null;
+;
   exact = null;
   hold = 0;
   bits = [];
@@ -389,13 +389,17 @@ class Game {
   // that comes while the hammer is still busy is remembered, not lost.
   updateTouch(dt) {
     this.rest = Math.max(0, this.rest - dt);
-    const path = this.fingerPath(), spot = this.touchSpot();
+    const spot = this.touchSpot();
     for (const pixel of this.pixels) {
       const up = pixel.squash === null && pixel.howFarUp() > 0.15;
       const on = up && spot && this.isOn(pixel, spot, 0);
-      pixel.touched = on ? pixel.touched + dt : 0;
-      const wanted = pixel.touched >= TOUCH || up && path.some(place => this.isOn(pixel, place, WELL_INSIDE));
-      pixel.remembered = wanted ? REMEMBER : pixel.remembered - dt;
+      if (on && pixel.stayedAt && Math.hypot(spot.x - pixel.stayedAt.x, spot.y - pixel.stayedAt.y) <= STAY_WITHIN) {
+        pixel.touched += dt;
+      } else {                                               // just arrived, still moving fast, or gone
+        pixel.touched = 0;
+        pixel.stayedAt = on ? { ...spot } : null;
+      }
+      pixel.remembered = pixel.touched >= STAY - 0.001 ? REMEMBER : pixel.remembered - dt;
     }
     if (this.rest > 0) return;
     const hit = this.pixels.filter(p => p.remembered > 0 && p.squash === null)
@@ -410,17 +414,6 @@ class Game {
   // Where the finger really is: the exact place the camera saw. The drawn hammer runs a
   // little ahead to stay in step with the hand, and must not touch a block by itself.
   touchSpot() { return this.tracker && this.finger ? this.exact : this.finger; }
-
-  // Every spot the finger passed since the last frame, so a quick flick is not missed.
-  fingerPath() {
-    const to = this.touchSpot(), from = this.lastFinger ?? to;
-    this.lastFinger = to;
-    if (!to) return [];
-    const steps = Math.floor(Math.hypot(to.x - from.x, to.y - from.y) / 4) + 1;
-    const path = Array.from({ length: steps }, (_, i) => ({
-      x: from.x + (to.x - from.x) * (i + 1) / steps, y: from.y + (to.y - from.y) * (i + 1) / steps }));
-    return path;
-  }
 
   // Red, green and gold all follow the same rule: anywhere on the tile counts.
   isOn(pixel, { x, y }, inside) {
@@ -834,7 +827,7 @@ async function turnOnCamera() {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error("No camera support"), { name: "NoCamera" });
     await tracker.start();
     cameraButton.textContent = "Turn camera off";
-    message.textContent = "Point with one finger and move it onto the red blocks. Touching a block hits it.";
+    message.textContent = "Point with one finger and stop on a red block for a tiny moment to hit it.";
   } catch (error) {
     console.error(error);
     tracker.stop();
