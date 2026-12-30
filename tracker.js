@@ -11,13 +11,13 @@ const REACH_WIDE = 4.2, REACH_HIGH = 2.9;
 const SMALLEST_REACH = 0.25;   // any smaller and camera noise would shake the hammer
 
 // How the hammer follows the hand (tuned against simulated natural hand movements)
-const FOLLOW_STILL = 0.495;    // 0 to 1: how much we trust each picture when the hand rests...
+const FOLLOW_STILL = 0.3;      // 0 to 1: how much we trust each picture when the hand rests...
 const FOLLOW_MOVING = 0.875;   // ...and when it moves
-const MOVING = 0.6;            // boards per second that count as fully moving
+const MOVING = 0.9;            // boards per second that count as fully moving
 const SURPRISE = 0.06;         // a jump this big (in boards) also counts as moving
 const LEARN_SPEED = 1.27;      // how quickly a change of speed is believed
-const CURVE_TIME = 1.2;        // length of each curve, in camera pictures
-const MOST_AHEAD = 0.048;      // seconds we may guess forward to hide the camera's delay
+const CURVE_TIME = 1.38;       // length of each curve, in camera pictures
+const MOST_AHEAD = 0.035;      // seconds we may guess forward to hide the camera's delay
 
 // Locking on to one hand
 const SAME_HAND = 0.28;        // a hand cannot jump further than this between pictures
@@ -118,6 +118,9 @@ export class HandTracker {
   #pictureTime = 0;
   #worker = null;
   #busy = false;
+  #waiting = null;             // when the newest unsent picture was taken
+  #lastSent = 0;
+  #lastVideoTime = -1;
   #stream = null;
   #manualLight = false;
 
@@ -192,27 +195,37 @@ export class HandTracker {
   // Send each new camera picture, but never while the last one is being studied.
   // Waiting pictures would pile up, and the hammer would fall further behind.
   #watch() {
-    let lastVideoTime = -1;
-    // Ask to be told about each new picture at once, where the browser can do that.
     const { video } = this;
+    // Ask to be told about each new picture at once, where the browser can do that.
     const next = () => video.requestVideoFrameCallback
       ? video.requestVideoFrameCallback(look) : requestAnimationFrame(look);
-    const look = async () => {
+    const look = (time, details) => {
       if (!this.#worker) return;
       next();
-      if (!this.#busy && video.videoWidth && video.currentTime !== lastVideoTime) {
-        lastVideoTime = video.currentTime;
-        this.#busy = true;
-        const time = performance.now();
-        try {
-          const picture = await createImageBitmap(video, {
-            resizeWidth: 640, resizeHeight: Math.round(640 * video.videoHeight / video.videoWidth) });
-          this.#worker?.postMessage({ picture, time, near: this.#nearHand() }, [picture]);
-        } catch { this.#busy = false; }
-      }
+      if (!video.videoWidth || video.currentTime === this.#lastVideoTime) return;
+      this.#lastVideoTime = video.currentTime;
+      // When was it really taken? Pictures reach us at uneven moments, and using those
+      // would make the hand look as if it kept changing speed.
+      const taken = details?.captureTime, here = performance.now();
+      this.#waiting = taken > here - 300 && taken <= here ? taken : here;
+      if (!this.#busy) this.#send();
     };
     look();
     this.#checkCamera();
+  }
+
+  // Send the newest picture to the worker. If the worker is busy, only the newest one
+  // waits, and it goes out the moment the worker is free.
+  async #send() {
+    const { video } = this, time = Math.max(this.#waiting, this.#lastSent + 1);
+    this.#waiting = null;
+    this.#lastSent = time;
+    this.#busy = true;
+    try {
+      const picture = await createImageBitmap(video, {
+        resizeWidth: 640, resizeHeight: Math.round(640 * video.videoHeight / video.videoWidth) });
+      this.#worker?.postMessage({ picture, time, near: this.#nearHand() }, [picture]);
+    } catch { this.#busy = false; }
   }
 
   // Count camera pictures for a while: how many per second?
@@ -268,6 +281,7 @@ export class HandTracker {
 
   #useAnswer({ hands, time, took, chip }) {
     this.#busy = false;
+    if (this.#waiting) this.#send();
     this.took += (took - this.took) * 0.1;
     this.chip = chip;
     const pictureTime = time / 1000;

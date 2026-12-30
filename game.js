@@ -33,18 +33,12 @@ const BOARD_LEFT = 12, BOARD_TOP = 12;
 
 const INK = [16, 28, 38], BOARD = [52, 88, 158], BOARD_LIGHT = [72, 112, 186];
 const BOARD_DARK = [32, 56, 110], HOLE = [16, 30, 66], RAY = [104, 146, 214];
-const SLATE = [74, 92, 112], LAMP_OFF = [44, 62, 76], LABEL = [150, 186, 240];
+const LAMP_OFF = [44, 62, 76], LABEL = [150, 186, 240];
 const WHITE = [255, 248, 232], CORAL = [255, 100, 78], PINK = [255, 146, 178];
 const BLUE = [70, 110, 240], GOLD = [255, 212, 58], WOOD = [176, 108, 58];
 const RED = [232, 40, 52], GREEN = [112, 232, 96];
 
-// Prizes, smallest first. Change the names to whatever you want to give.
-const PRIZES = [
-  { score: 200, name: "BRONZE CUP", color: [222, 136, 72], picture: "cup" },
-  { score: 500, name: "SILVER CUP", color: [206, 218, 230], picture: "cup" },
-  { score: 900, name: "GOLD CROWN", color: GOLD, picture: "crown" },
-];
-const ACCURACY_BONUS = [[90, 50], [75, 25]];   // [accuracy in %, points], best first
+const GOAL = 300;                      // reach this score and you win: the round ends there
 
 const KINDS = {
   red: { points: 5, life: 1.7, color: RED },         // hit these
@@ -266,11 +260,17 @@ const hammer = makeCanvas(26, 34, () => {
   fill(WHITE, 21, 1, 4, 13);
 });
 const hammerUp = turned(hammer, -30), hammerDown = turned(hammer, 60);
+const hammerWithAim = makeCanvas(Math.max(hammerUp.width, 16), Math.max(hammerUp.height, 40), () => {
+  ctx.drawImage(hammerUp, 0, 0);
+  fill(INK, 9, 33, 6, 6);              // this dot is your aim
+  fill(WHITE, 10, 34, 4, 4);
+});
+const hammerPicture = document.getElementById("hammer");
 
 // ------------------------------------------------------------ the game
 const BEST_KEY = "whack-a-pixel-best";
 function loadBest() {
-  try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; }
+  try { return Math.min(GOAL, Number(localStorage.getItem(BEST_KEY)) || 0); } catch { return 0; }
 }
 function saveBest(score) {
   try { localStorage.setItem(BEST_KEY, score); } catch { /* private window: not saved */ }
@@ -299,8 +299,8 @@ class Game {
 
   resetRound() {
     Object.assign(this, {
-      score: 0, combo: 0, bestCombo: 0, hits: 0, missed: 0, greenHits: 0, bonus: 0,
-      prize: -1, banner: { text: "", time: 0, color: WHITE }, prizeTime: 0,
+      score: 0, combo: 0, bestCombo: 0, hits: 0, missed: 0, greenHits: 0,
+      won: false, wonIn: 0, banner: { text: "", time: 0, color: WHITE }, prizeTime: 0,
       timeLeft: ROUND_SECONDS, countdown: 3, nextGroup: 0, nextBonus: random(5, 8), pixels: [], lastCell: "",
       newRecord: false,
     });
@@ -317,15 +317,11 @@ class Game {
   }
 
   changeScore(points) {
-    this.score = Math.max(0, this.score + points);
-    // A prize that has been reached is kept, even if points are lost later.
-    PRIZES.forEach((prize, number) => {
-      if (this.score >= prize.score && number > this.prize) {
-        this.prize = number;
-        this.banner = { text: prize.name + "!", time: 1.6, color: prize.color };
-        playSound("start");
-      }
-    });
+    this.score = Math.min(GOAL, Math.max(0, this.score + points));
+    if (this.score === GOAL && this.state === "playing") {
+      this.won = true;
+      this.wonIn = Math.ceil(ROUND_SECONDS - this.timeLeft);
+    }
   }
 
   start() {
@@ -441,6 +437,7 @@ class Game {
 
   updateRound(dt) {
     this.updateTouch(dt);
+    if (this.won) { this.finish(); return; }
     const before = Math.ceil(this.timeLeft), levelBefore = this.level();
     this.timeLeft -= dt;
     if (this.timeLeft <= 0) { this.finish(); return; }
@@ -573,15 +570,10 @@ class Game {
   }
 
   finish() {
-    this.timeLeft = 0;
+    if (!this.won) this.timeLeft = 0;
     this.pixels = [];
     this.popups = [];
-    const reward = ACCURACY_BONUS.find(([needed]) => this.hits >= 10 && this.accuracy() >= needed);
-    if (reward) {
-      this.bonus = reward[1];
-      this.changeScore(this.bonus);
-    }
-    this.state = this.prize < 0 ? "over" : "prize";
+    this.state = this.won ? "prize" : "over";
     if (this.score > this.best) {
       this.best = this.score;
       this.newRecord = true;
@@ -634,7 +626,7 @@ class Game {
       }
     }
     [...this.pixels].sort((a, b) => a.row - b.row).forEach(pixel => pixel.draw());
-    if (onBoard) this.drawPrizeBar();
+    if (onBoard) this.drawGoal();
     if (this.state === "prize") this.drawPrize();
     for (const bit of this.bits) fill(bit.color, bit.x, bit.y, 3, 3);
     for (const p of this.popups) drawText(p.text, Math.floor(p.x), Math.floor(p.y), p.color, p.size, POSTER);
@@ -655,31 +647,21 @@ class Game {
         if (this.paused) drawText("TIME IS PAUSED", MIDDLE, 94, WHITE, 1, { center: true });
       }
     }
-    if (this.state !== "prize") this.drawHammer();
     ctx.restore();
     this.drawPanel();
+    this.showHammer();
   }
 
-  drawPrizeBar() {
-    const left = BOARD_LEFT, width = 224, top = PRIZES.at(-1).score;
-    fill(INK, left - 1, 3, width + 2, 7);
-    fill(this.prize < 0 ? RED : PRIZES[this.prize].color, left, 4, width * Math.min(1, this.score / top), 5);
-    PRIZES.forEach((prize, number) => {
-      const x = left + Math.floor(width * prize.score / top);
-      fill(INK, x - 5, 1, 11, 11);
-      drawPicture("tiny cup", x, 6, number <= this.prize ? prize.color : SLATE, 1);
-    });
-    const next = PRIZES[this.prize + 1];
-    const tip = next ? `${Math.max(0, next.score - this.score)} MORE FOR ${next.name}` : "TOP PRIZE WON!";
-    drawText("LEVEL " + (this.level() + 1), left, 172, WHITE);
-    drawText(tip, left + width - textWidth(tip), 172, GOLD);
+  drawGoal() {
+    const tip = `${GOAL - this.score} MORE TO WIN`;
+    drawText("LEVEL " + (this.level() + 1), BOARD_LEFT, 172, WHITE);
+    drawText(tip, BOARD_LEFT + 224 - textWidth(tip), 172, GOLD);
   }
 
   drawPrize() {
-    const { name, color, picture } = PRIZES[this.prize];
     if (this.prizeTime < 1.3) {
       const x = MIDDLE + randomInt(-2, 2), y = 96 + randomInt(-1, 1);
-      drawText("YOU WON...", MIDDLE, 24, WHITE, 3, POSTER);
+      drawText("YOU DID IT...", MIDDLE, 24, WHITE, 3, POSTER);
       fill(INK, x - 33, y - 23, 66, 60);
       fill(CORAL, x - 31, y - 9, 62, 44);
       fill(PINK, x - 31, y - 21, 62, 12);
@@ -700,9 +682,9 @@ class Game {
     }
     const bounce = Math.floor(Math.abs(Math.sin(this.clock * 6)) * 5);
     drawText("WOOHOO!", MIDDLE, 16 - bounce, WHITE, 5, POSTER);
-    drawPicture(picture, MIDDLE, 82, color, 5);
-    drawText("YOU GET A PRIZE", MIDDLE, 122, WHITE, 2, POSTER);
-    drawText(name, MIDDLE, 138, color, biggestSize(name, BOARD_WIDTH - 16, 4), POSTER);
+    drawPicture("cup", MIDDLE, 82, GOLD, 5);
+    drawText("WINNER!", MIDDLE, 121, GOLD, 5, POSTER);
+    drawText(`${GOAL} POINTS IN ${this.wonIn} SECONDS`, MIDDLE, 154, WHITE, 1, POSTER);
     drawText("SPACE OR TAP TO CONTINUE", MIDDLE, 169, WHITE, 1, { center: true });
   }
 
@@ -784,14 +766,13 @@ class Game {
   }
 
   drawOver() {
-    const line = this.prize >= 0 ? "YOU WON: " + PRIZES[this.prize].name
-      : `${PRIZES[0].score - this.score} MORE FOR ${PRIZES[0].name}`;
-    drawText("TIME UP!", MIDDLE, 8, WHITE, 3, POSTER);
+    const line = this.won ? "YOU ARE THE WINNER!" : `${GOAL - this.score} MORE TO WIN`;
+    drawText(this.won ? "WELL DONE!" : "TIME UP!", MIDDLE, 8, WHITE, 3, POSTER);
     drawText(String(this.score), MIDDLE, 28, GOLD, 7, POSTER);
     drawText(line, MIDDLE, 69, WHITE, biggestSize(line, BOARD_WIDTH - 12, 2), POSTER);
     drawText(`HITS ${this.hits}   MISSED ${this.missed}   GREEN HITS ${this.greenHits}`,
              MIDDLE, 85, WHITE, 1, { center: true });
-    drawText(`ACCURACY ${this.accuracy()}%   BONUS +${this.bonus}   BEST COMBO ${this.bestCombo}`,
+    drawText(`ACCURACY ${this.accuracy()}%   BEST COMBO ${this.bestCombo}`,
              MIDDLE, 95, WHITE, 1, { center: true });
     if (this.newRecord) drawText("NEW HIGH SCORE!", MIDDLE, 106, WHITE, 1, POSTER);
     this.drawButton("AGAIN");
@@ -799,15 +780,28 @@ class Game {
              WHITE, 1, POSTER);
   }
 
-  drawHammer() {
-    if (this.swing > 0) {
-      ctx.drawImage(hammerDown, this.swingSpot.x - 8, this.swingSpot.y - 16);
-    } else if (this.finger) {
-      const x = Math.min(BOARD_WIDTH - 16, Math.round(this.finger.x)), y = Math.round(this.finger.y);
-      ctx.drawImage(hammerUp, x - 12, y - 36);
-      fill(INK, x - 3, y - 3, 6, 6);   // this dot is your aim
-      fill(WHITE, x - 2, y - 2, 4, 4);
+  // The hammer is not part of the 320-dot picture, or it could only move in whole dots
+  // (3 or 4 real pixels at a time) and look jerky. It is a picture of its own on top,
+  // which the browser can place anywhere.
+  showHammer() {
+    const down = this.swing > 0, spot = down ? this.swingSpot : this.finger;
+    const visible = spot && this.state !== "prize";
+    hammerPicture.style.visibility = visible ? "visible" : "hidden";
+    if (!visible) return;
+    const dot = canvas.clientWidth / WIDTH;                  // real pixels per game dot
+    const kind = down ? "down" : "up";
+    if (hammerPicture.dataset.kind !== kind || hammerPicture.dataset.dot !== String(dot)) {
+      const picture = down ? hammerDown : hammerWithAim;
+      hammerPicture.dataset.kind = kind;
+      hammerPicture.dataset.dot = dot;
+      hammerPicture.width = picture.width;
+      hammerPicture.height = picture.height;
+      hammerPicture.style.width = picture.width * dot + "px";
+      hammerPicture.style.height = picture.height * dot + "px";
+      hammerPicture.getContext("2d").drawImage(picture, 0, 0);
     }
+    const x = down ? spot.x - 8 : spot.x - 12, y = down ? spot.y - 16 : spot.y - 36;
+    hammerPicture.style.transform = `translate3d(${x * dot}px, ${y * dot}px, 0)`;
   }
 }
 
