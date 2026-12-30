@@ -17,6 +17,8 @@ const MOVING = 0.9;            // boards per second that count as fully moving
 const SURPRISE = 0.06;         // a jump this big (in boards) also counts as moving
 const LEARN_SPEED = 1.27;      // how quickly a change of speed is believed
 const CURVE_TIME = 1.38;       // length of each curve, in camera pictures
+const GAP = 0.08;              // seconds without a hand that count as losing sight of it
+const GLIDE_TIME = 0.14;       // after that, glide to the new place this long instead of jumping
 const MOST_AHEAD = 0.035;      // seconds we may guess forward to hide the camera's delay
 
 // Locking on to one hand
@@ -55,14 +57,25 @@ class HandMotion {
   speed = 0;
   #moving = 0;                 // 0 = resting, 1 = moving
   #curve = null;               // from place a (speed va) to place b (speed vb)
+  #glide = null;               // after a gap: how far we still are from the hand, shrinking to 0
 
-  reset() { this.value = null; this.speed = 0; this.#moving = 0; }
+  reset() { this.value = null; this.speed = 0; this.#moving = 0; this.#glide = null; }
 
   // seen = the new position, dt = seconds since the last picture, age = how old it is
   update(seen, dt, age) {
     const time = now();
     if (this.value === null) {
       this.value = seen;
+      this.#curve = { start: time, length: 0.001, a: seen, va: 0, b: seen, vb: 0 };
+      return;
+    }
+    if (dt > GAP && Math.abs(seen - this.value) > SURPRISE) {
+      // A fast hand can blur and be lost for a moment. We don't know its speed then,
+      // so start again from the new place, and let the hammer glide over to it.
+      this.#glide = { start: time, from: this.at(time) - seen };
+      this.value = seen;
+      this.speed = 0;
+      this.#moving = 1;
       this.#curve = { start: time, length: 0.001, a: seen, va: 0, b: seen, vb: 0 };
       return;
     }
@@ -76,12 +89,21 @@ class HandMotion {
 
     const length = clamp(dt, 0.016, 0.05) * CURVE_TIME;
     const ahead = Math.min(age * 0.47 + length, MOST_AHEAD);
-    this.#curve = { start: time, length, a: this.at(time), va: this.#speedAt(time),
+    this.#curve = { start: time, length, a: this.#onCurve(time), va: this.#speedAt(time),
                     b: this.value + this.speed * ahead, vb: this.speed };
   }
 
-  // The place on the curve at a moment. After its end, roll on a little and stop.
-  at(time) {
+  // Where the hammer is at a moment.
+  at(time) { return this.#onCurve(time) + this.#stillToGlide(time); }
+
+  #stillToGlide(time) {
+    if (!this.#glide) return 0;
+    const s = (time - this.#glide.start) / GLIDE_TIME;
+    return s >= 1 ? 0 : this.#glide.from * (1 - s * s * (3 - 2 * s));
+  }
+
+  // The place on the curve. After its end, roll on a little and stop.
+  #onCurve(time) {
     const { start, length, a, va, b, vb } = this.#curve, s = (time - start) / length;
     if (s >= 1) return b + vb * 0.05 * (1 - Math.exp(-(s - 1) * length / 0.05));
     const s2 = s * s, s3 = s2 * s;
@@ -121,6 +143,7 @@ export class HandTracker {
   #waiting = null;             // when the newest unsent picture was taken
   #lastSent = 0;
   #lastVideoTime = -1;
+  #handTime = 0;               // when the last picture with our hand in it was taken
   #stream = null;
   #manualLight = false;
 
@@ -342,6 +365,9 @@ export class HandTracker {
     const y = points[FINGERTIP].y;
     this.tip = { x, y };
     this.#lastSeen = now();
+    // Seconds since we last saw this hand, also counting pictures without it.
+    dt = clamp(this.#pictureTime - this.#handTime, 0.001, 0.6);
+    this.#handTime = this.#pictureTime;
 
     const aspect = (this.video.videoWidth || 16) / (this.video.videoHeight || 9);
     const size = palmLength(points, aspect);

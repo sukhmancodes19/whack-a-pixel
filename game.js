@@ -13,6 +13,7 @@ const STAY_WITHIN = 14;                // dots it may move meanwhile: more than 
 const REMEMBER = 0.1;                  // seconds a touch is remembered while the hammer is busy
 const HIT_MARGIN = 8;                  // dots around a block that still count. The gap between blocks does not
 const REST = 0.1;                      // seconds after a hit before the next: one at a time
+const SWING_TIME = 0.16;               // seconds the hammer taps after a hit
 const CAMERA_DELAY = 0.15;             // seconds added to each block when playing by camera
 const TILE_GAP = 3;                  // empty space around each hole, on every side
 const BONUS_EVERY = [8, 12];         // seconds between bonus pixels (shortest, longest)
@@ -418,7 +419,7 @@ class Game {
       .sort((a, b) => b.touched - a.touched)[0];             // the one under the finger first
     if (!hit) return;
     this.rest = REST;
-    this.swing = 0.14;
+    this.swing = SWING_TIME;
     for (const other of this.pixels) {   // one stay hits one block: the next one needs its own
       other.touched = other.remembered = 0;
       other.stayedAt = null;
@@ -798,23 +799,24 @@ class Game {
   // (3 or 4 real pixels at a time) and look jerky. It is a picture of its own on top,
   // which the browser can place anywhere.
   showHammer() {
-    const down = this.swing > 0, spot = this.finger;
-    const visible = spot && this.state !== "prize";
+    const spot = this.finger, visible = spot && this.state !== "prize";
     hammerPicture.style.visibility = visible ? "visible" : "hidden";
     if (!visible) return;
     const dot = canvas.clientWidth / WIDTH;                  // real pixels per game dot
-    const kind = down ? "down" : "up";
-    const { picture, x: aimX, y: aimY } = down ? hammerDown : hammerUp;
-    if (hammerPicture.dataset.kind !== kind || hammerPicture.dataset.dot !== String(dot)) {
-      hammerPicture.dataset.kind = kind;
+    const { picture, x, y } = hammerUp;
+    if (hammerPicture.dataset.dot !== String(dot)) {
       hammerPicture.dataset.dot = dot;
       hammerPicture.width = picture.width;
       hammerPicture.height = picture.height;
       hammerPicture.style.width = picture.width * dot + "px";
       hammerPicture.style.height = picture.height * dot + "px";
+      hammerPicture.style.transformOrigin = `${x * dot}px ${y * dot}px`;
       hammerPicture.getContext("2d").drawImage(picture, 0, 0);
     }
-    hammerPicture.style.transform = `translate3d(${(spot.x - aimX) * dot}px, ${(spot.y - aimY) * dot}px, 0)`;
+    // A hit is a short, smooth tap around the white dot, so the dot itself never moves.
+    const tap = calm.matches ? 0 : 28 * Math.sin(Math.PI * this.swing / SWING_TIME);
+    hammerPicture.style.transform =
+      `translate3d(${(spot.x - x) * dot}px, ${(spot.y - y) * dot}px, 0) rotate(${-tap}deg)`;
   }
 }
 
