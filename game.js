@@ -10,7 +10,8 @@ const ROUND_SECONDS = 60;
 const HOLD_TO_START = 0.9;           // resting the hammer on START also works
 const STAY = 0.07;                     // seconds the finger must stay on a block to hit it (all colours)
 const STAY_WITHIN = 21;                // dots it may move meanwhile: more than this is only passing over
-const REMEMBER = 0.2;                  // seconds a touch is remembered while the hammer is busy
+const REMEMBER = 0.1;                  // seconds a touch is remembered while the hammer is busy
+const HIT_MARGIN = 4;                  // dots around a block that still count. The gap between blocks does not
 const REST = 0.1;                      // seconds after a hit before the next: one at a time
 const CAMERA_DELAY = 0.15;             // seconds added to each block when playing by camera
 const TILE_GAP = 3;                  // empty space around each hole, on every side
@@ -21,6 +22,7 @@ const COMBO_FOR_DOUBLE = 10;         // this many reds in a row = points x2
 
 // gap = seconds between groups, stay = how long pixels stay up (1 = normal),
 // group = how many pop up together. Every group has a red AND a green.
+// The round gets quicker in three equal parts.
 const LEVELS = [
   { gap: 1.25, stay: 1.05, group: [2, 2] },
   { gap: 1.20, stay: 0.92, group: [2, 4] },
@@ -29,7 +31,7 @@ const LEVELS = [
 const MORE_REDS = 0.6;                 // after the first two, this share of a group is red
 
 const COLUMNS = 4, ROWS = 3, CELL_WIDTH = 56, CELL_HEIGHT = 52;
-const BOARD_LEFT = 12, BOARD_TOP = 12;
+const BOARD_LEFT = 12, BOARD_TOP = 21;
 
 const INK = [16, 28, 38], BOARD = [52, 88, 158], BOARD_LIGHT = [72, 112, 186];
 const BOARD_DARK = [32, 56, 110], HOLE = [16, 30, 66], RAY = [104, 146, 214];
@@ -259,12 +261,20 @@ const hammer = makeCanvas(26, 34, () => {
   fill(WHITE, 1, 1, 4, 13);
   fill(WHITE, 21, 1, 4, 13);
 });
-const hammerUp = turned(hammer, -30), hammerDown = turned(hammer, 60);
-const hammerWithAim = makeCanvas(Math.max(hammerUp.width, 16), Math.max(hammerUp.height, 40), () => {
-  ctx.drawImage(hammerUp, 0, 0);
-  fill(INK, 9, 33, 6, 6);              // this dot is your aim
-  fill(WHITE, 10, 34, 4, 4);
-});
+// The middle of the hammer's head is your aim, marked with a dot. It is always
+// exactly at your finger, also while the hammer swings.
+function aimedHammer(degrees) {
+  const picture = turned(hammer, degrees), angle = degrees * Math.PI / 180;
+  const x = Math.round(picture.width / 2 - 10 * Math.sin(angle));
+  const y = Math.round(picture.height / 2 - 10 * Math.cos(angle));
+  const marked = makeCanvas(picture.width, picture.height, () => {
+    ctx.drawImage(picture, 0, 0);
+    fill(INK, x - 3, y - 3, 6, 6);
+    fill(WHITE, x - 2, y - 2, 4, 4);
+  });
+  return { picture: marked, x, y };
+}
+const hammerUp = aimedHammer(-30), hammerDown = aimedHammer(60);
 const hammerPicture = document.getElementById("hammer");
 
 // ------------------------------------------------------------ the game
@@ -286,7 +296,6 @@ class Game {
   clock = 0;
   shake = 0;
   swing = 0;
-  swingSpot = null;
   rest = 0;
 ;
   exact = null;
@@ -300,7 +309,7 @@ class Game {
   resetRound() {
     Object.assign(this, {
       score: 0, combo: 0, bestCombo: 0, hits: 0, missed: 0, greenHits: 0,
-      won: false, wonIn: 0, banner: { text: "", time: 0, color: WHITE }, prizeTime: 0,
+      won: false, wonIn: 0, prizeTime: 0,
       timeLeft: ROUND_SECONDS, countdown: 3, nextGroup: 0, nextBonus: random(5, 8), pixels: [], lastCell: "",
       newRecord: false,
     });
@@ -392,7 +401,7 @@ class Game {
     const spot = this.touchSpot();
     for (const pixel of this.pixels) {
       const up = pixel.squash === null && pixel.howFarUp() > 0.15;
-      const on = up && spot && this.isOn(pixel, spot, 0);
+      const on = up && spot && this.isOn(pixel, spot);
       if (on && pixel.stayedAt && Math.hypot(spot.x - pixel.stayedAt.x, spot.y - pixel.stayedAt.y) <= STAY_WITHIN) {
         pixel.touched += dt;
       } else {                                               // just arrived, still moving fast, or gone
@@ -407,7 +416,10 @@ class Game {
     if (!hit) return;
     this.rest = REST;
     this.swing = 0.14;
-    this.swingSpot = { x: hit.box.centerX, y: hit.box.bottom - 22 };
+    for (const other of this.pixels) {   // one stay hits one block: the next one needs its own
+      other.touched = other.remembered = 0;
+      other.stayedAt = null;
+    }
     this.whack(hit);
   }
 
@@ -415,10 +427,10 @@ class Game {
   // little ahead to stay in step with the hand, and must not touch a block by itself.
   touchSpot() { return this.tracker && this.finger ? this.exact : this.finger; }
 
-  // Red, green and gold all follow the same rule: anywhere on the tile counts.
-  isOn(pixel, { x, y }, inside) {
-    const { left, top, bottom } = pixel.box;
-    return x > left + inside && x < left + CELL_WIDTH - inside && y > top + inside && y < bottom - inside;
+  // Red, green and gold all follow the same rule: the finger must be on the block itself.
+  isOn(pixel, { x, y }) {
+    const { centerX, bottom } = pixel.box;       // the block itself: 34 wide, from 40 to 8 above the hole's edge
+    return Math.abs(x - centerX) < 17 + HIT_MARGIN && y > bottom - 40 - HIT_MARGIN && y < bottom - 8 + HIT_MARGIN;
   }
 
   // The hole nearest to a spot, so aiming a little outside the board still works.
@@ -431,14 +443,10 @@ class Game {
   updateRound(dt) {
     this.updateTouch(dt);
     if (this.won) { this.finish(); return; }
-    const before = Math.ceil(this.timeLeft), levelBefore = this.level();
+    const before = Math.ceil(this.timeLeft);
     this.timeLeft -= dt;
     if (this.timeLeft <= 0) { this.finish(); return; }
     if (this.timeLeft <= 5 && Math.ceil(this.timeLeft) !== before) playSound("tick");
-    if (this.level() !== levelBefore) {
-      this.banner = { text: "LEVEL " + (this.level() + 1), time: 1.6, color: WHITE };
-    }
-    this.banner.time -= dt;
 
     const rules = LEVELS[this.level()];
     this.nextGroup -= dt;
@@ -619,7 +627,7 @@ class Game {
       }
     }
     [...this.pixels].sort((a, b) => a.row - b.row).forEach(pixel => pixel.draw());
-    if (onBoard) this.drawGoal();
+    if (onBoard) this.drawScoreBar();
     if (this.state === "prize") this.drawPrize();
     for (const bit of this.bits) fill(bit.color, bit.x, bit.y, 3, 3);
     for (const p of this.popups) drawText(p.text, Math.floor(p.x), Math.floor(p.y), p.color, p.size, POSTER);
@@ -629,10 +637,6 @@ class Game {
     else if (this.state === "countdown") {
       drawText(String(Math.max(1, Math.ceil(this.countdown))), MIDDLE, 64, WHITE, 10, POSTER);
     } else if (this.state === "playing") {
-      if (this.banner.time > 0) {      // at the very bottom, so it never hides a hole
-        fill(this.banner.color, 0, 168, BOARD_WIDTH, 12);
-        drawText(this.banner.text, MIDDLE, 169, INK, biggestSize(this.banner.text, 230, 2), { center: true });
-      }
       const advice = this.tracker?.advice();
       if (advice) {
         fill(INK, 0, 70, BOARD_WIDTH, this.paused ? 36 : 22);
@@ -645,10 +649,21 @@ class Game {
     this.showHammer();
   }
 
-  drawGoal() {
-    const tip = `${GOAL - this.score} MORE TO WIN`;
-    drawText("LEVEL " + (this.level() + 1), BOARD_LEFT, 172, WHITE);
-    drawText(tip, BOARD_LEFT + 224 - textWidth(tip), 172, GOLD);
+  // The bar at the top fills up to 300. The numbers change colour where it is filled.
+  drawScoreBar() {
+    const width = 180, height = 13, left = MIDDLE - width / 2, top = 5;
+    const filled = Math.round(width * this.score / GOAL), text = `${this.score} OF ${GOAL}`;
+    fill(INK, left - 2, top - 2, width + 4, height + 4);
+    fill(BOARD_DARK, left, top, width, height);
+    fill(GOLD, left, top, filled, height);
+    for (const [from, size, color] of [[left, filled, INK], [left + filled, width - filled, WHITE]]) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(from, top, size, height);
+      ctx.clip();
+      drawText(text, MIDDLE, top + 3, color, 1, { center: true });
+      ctx.restore();
+    }
   }
 
   drawPrize() {
@@ -777,14 +792,14 @@ class Game {
   // (3 or 4 real pixels at a time) and look jerky. It is a picture of its own on top,
   // which the browser can place anywhere.
   showHammer() {
-    const down = this.swing > 0, spot = down ? this.swingSpot : this.finger;
+    const down = this.swing > 0, spot = this.finger;
     const visible = spot && this.state !== "prize";
     hammerPicture.style.visibility = visible ? "visible" : "hidden";
     if (!visible) return;
     const dot = canvas.clientWidth / WIDTH;                  // real pixels per game dot
     const kind = down ? "down" : "up";
+    const { picture, x: aimX, y: aimY } = down ? hammerDown : hammerUp;
     if (hammerPicture.dataset.kind !== kind || hammerPicture.dataset.dot !== String(dot)) {
-      const picture = down ? hammerDown : hammerWithAim;
       hammerPicture.dataset.kind = kind;
       hammerPicture.dataset.dot = dot;
       hammerPicture.width = picture.width;
@@ -793,8 +808,7 @@ class Game {
       hammerPicture.style.height = picture.height * dot + "px";
       hammerPicture.getContext("2d").drawImage(picture, 0, 0);
     }
-    const x = down ? spot.x - 8 : spot.x - 12, y = down ? spot.y - 16 : spot.y - 36;
-    hammerPicture.style.transform = `translate3d(${x * dot}px, ${y * dot}px, 0)`;
+    hammerPicture.style.transform = `translate3d(${(spot.x - aimX) * dot}px, ${(spot.y - aimY) * dot}px, 0)`;
   }
 }
 
