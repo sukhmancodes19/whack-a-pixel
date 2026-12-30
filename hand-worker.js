@@ -2,7 +2,8 @@
 // The game keeps drawing smoothly even while a picture is being studied.
 //
 // Two finders share the work:
-//   chooser  - sees up to two hands, but is slower. Used only until a hand is picked.
+//   chooser  - sees up to two hands in the whole picture, but is slower. Used until a
+//              hand is picked, and for a quick look around when that hand looks wrong.
 //   follower - fast, sees one hand. Everything away from the picked hand is painted
 //              black first, so it cannot jump to another hand.
 
@@ -24,9 +25,9 @@ async function load(model) {
     wasmLoaderPath: new URL("lib/vision_wasm_internal.js", location.href).href,
     wasmBinaryPath: new URL("lib/vision_wasm_internal.wasm", location.href).href,
   };
-  const make = (delegate, numHands) => HandLandmarker.createFromOptions(files, {
+  const make = (delegate, numHands, runningMode = "VIDEO") => HandLandmarker.createFromOptions(files, {
     baseOptions: { modelAssetBuffer: model.slice(), delegate },
-    runningMode: "VIDEO",
+    runningMode,
     numHands,
     // The follower only sees the area around a hand we already know is there,
     // so it can be less strict. That keeps hold of blurred or dim hands.
@@ -34,7 +35,7 @@ async function load(model) {
     minHandPresenceConfidence: numHands === 1 ? 0.35 : 0.6,
     minTrackingConfidence: numHands === 1 ? 0.35 : 0.5,
   });
-  chooser = await make("CPU", 2);
+  chooser = await make("CPU", 2, "IMAGE");                    // studies every picture afresh
   // The processor is the calm choice: the graphics chip is also busy drawing the page,
   // so using it for hands as well can make everything stutter.
   follower = await make("CPU", 1);
@@ -42,7 +43,7 @@ async function load(model) {
   // The first few pictures are always slow. Get them over with before the game starts.
   const blank = new OffscreenCanvas(640, 360);
   blank.getContext("2d").fillRect(0, 0, 640, 360);
-  for (let i = 1; i <= 3; i++) { chooser.detectForVideo(blank, i); follower.detectForVideo(blank, i); }
+  for (let i = 1; i <= 3; i++) { chooser.detect(blank); follower.detectForVideo(blank, i); }
 }
 
 // Only if the processor is too slow, give the graphics chip a short try and keep it
@@ -118,21 +119,24 @@ self.onmessage = async ({ data }) => {
     }
     return;
   }
-  const { picture, time, near } = data;  // near = area around the picked hand, or null
-  let hands = [];
+  // near = area around the picked hand, or null. look = also look around in the whole picture
+  const { picture, time, near, look } = data;
+  let hands = [], others = null;
   const started = performance.now();
   try {
     measureLight(picture, time);
-    const result = (near ? follower : chooser).detectForVideo(onlyNear(picture, near), time);
-    hands = result.landmarks.map((points, i) => ({
+    const list = result => result.landmarks.map((points, i) => ({
       points,                                                    // places in the picture, 0 to 1
       side: result.handednesses[i]?.[0]?.categoryName ?? "",     // "Left" or "Right"
     }));
+    if (near) hands = list(follower.detectForVideo(onlyNear(picture, near), time));
+    if (!near || look) others = list(chooser.detect(onlyNear(picture, null)));
+    if (!near) hands = others;
   } catch (error) {
     console.warn(error);
   }
   picture.close();
   const took = performance.now() - started;
-  self.postMessage({ hands, time, took, chip });
-  if (tryGraphics && near && hands.length) await pickChip(took);
+  self.postMessage({ hands, others, time, took, chip, looked: Boolean(look) });
+  if (tryGraphics && near && !look && hands.length) await pickChip(took);
 };

@@ -27,6 +27,9 @@ const MOST_AHEAD = 0.035;      // seconds we may guess forward to hide the camer
 const SAME_HAND = 0.28;        // a hand cannot jump further than this between pictures
 const WAIT_FOR_HAND = 0.5;     // seconds to look for a lost hand before taking another
 
+const DOUBT_AFTER = 0.12;      // seconds of a hand that is not clearly pointing before we look around
+const LOOK_AGAIN = [0.2, 2];   // seconds between those looks: soon at first, then less often
+
 const MODEL_BYTES = 7819105;
 const FINGERTIP = 8;           // MediaPipe numbers the 21 hand points 0 to 20
 const PALM = [0, 5, 9, 13, 17];                              // wrist and the knuckles
@@ -134,6 +137,9 @@ export class HandTracker {
   video = document.createElement("video");
   reach = null;                // the reach box: { left, top, w, h }, each from 0 to 1
   #size = 0;                   // palm length, smoothed
+  #doubtSince = null;          // since when the hand we follow does not look right
+  #lookAt = 0;                 // when to look around next
+  #lookGap = LOOK_AGAIN[0];
   #misses = 0;                 // pictures in a row without the hand we follow
   #locked = null;              // the hand we follow: { x, y, side, time }
   #x = new HandMotion();
@@ -250,7 +256,7 @@ export class HandTracker {
     try {
       const picture = await createImageBitmap(video, {
         resizeWidth: 640, resizeHeight: Math.round(640 * video.videoHeight / video.videoWidth) });
-      this.#worker?.postMessage({ picture, time, near: this.#nearHand() }, [picture]);
+      this.#worker?.postMessage({ picture, time, near: this.#nearHand(), look: this.#wantsLook() }, [picture]);
     } catch { this.#busy = false; }
   }
 
@@ -305,10 +311,10 @@ export class HandTracker {
     while (this.#worker) this.cameraFps = await this.#measureCamera(2);
   }
 
-  #useAnswer({ hands, time, took, chip }) {
+  #useAnswer({ hands, others, looked, time, took, chip }) {
     this.#busy = false;
     if (this.#waiting) this.#send();
-    this.took += (took - this.took) * 0.1;
+    if (!looked) this.took += (took - this.took) * 0.1;
     this.chip = chip;
     const pictureTime = time / 1000;
     const dt = clamp(pictureTime - this.#pictureTime, 0.001, 0.2);
@@ -317,8 +323,35 @@ export class HandTracker {
       this.delay += (performance.now() - time - this.delay) * 0.1;
     }
     this.#pictureTime = pictureTime;
-    const points = this.pickHand(hands);
+    if (looked) this.#lookAround(others);
+    const points = this.pickHand(looked && !this.#locked ? others : hands);
     if (points) this.useHand(points, dt);
+  }
+
+  // A good hand to follow: it points, and its wrist is in the picture. A resting hand,
+  // or one that is half cut off, is not.
+  #looksRight(points) { return isPointing(points) && points[0].y < 1 && points[0].y > 0; }
+
+  // Look around in the whole picture? Only if the hand we follow has looked wrong for a
+  // moment, because it takes time.
+  #wantsLook() {
+    const time = now();
+    if (this.#doubtSince === null || time - this.#doubtSince < DOUBT_AFTER || time < this.#lookAt) return false;
+    // A hand that lies still is probably not playing: keep looking often.
+    const still = Math.hypot(this.#x.speed, this.#y.speed) < 0.15;
+    this.#lookGap = still ? LOOK_AGAIN[0] : Math.min(LOOK_AGAIN[1], this.#lookGap * 1.6);
+    this.#lookAt = time + this.#lookGap;
+    return true;
+  }
+
+  // Found a hand that points properly, while ours still does not? Then follow that one.
+  #lookAround(others) {
+    if (!this.#locked || this.#doubtSince === null) return;
+    if (!others.some(({ points }) => this.#looksRight(points))) return;
+    this.#locked = null;                                       // pickHand now chooses again
+    this.#x.reset(); this.#y.reset();
+    this.#size = 0;
+    this.#firstSeen = now();                                   // the box settles around the new hand
   }
 
   #following() { return this.#locked && now() - this.#locked.time < WAIT_FOR_HAND; }
@@ -354,6 +387,10 @@ export class HandTracker {
     }
     if (!best) { this.#misses++; return null; }
     this.#misses = 0;
+    if (this.#looksRight(best.points)) {
+      this.#doubtSince = null;
+      this.#lookGap = LOOK_AGAIN[0];
+    } else this.#doubtSince ??= time;
     this.#locked = { x: best.x, y: best.y, side: best.side, time,
                      size: palmLength(best.points, 16 / 9) };
     return best.points;
